@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Request
+from urllib.parse import urlparse
 
 # NOTE: mp.freeze_support() is intentionally NOT called here.
 # It MUST only be called in app.py's if __name__ == '__main__' block (line 105).
@@ -56,6 +58,41 @@ app.include_router(system.router)
 app.include_router(models.router)
 app.include_router(transcription.router)
 
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    # 1. Prevent DNS Rebinding: strict Host header check
+    host = request.headers.get("host", "").split(":")[0]
+    if host not in ("127.0.0.1", "localhost"):
+        return JSONResponse(status_code=403, content={"detail": "Invalid Host header"})
+
+    # 2. Basic CSRF Protection for state-changing requests
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        origin = request.headers.get("origin")
+        referer = request.headers.get("referer")
+        
+        # Check Origin
+        if origin:
+            parsed_origin = urlparse(origin)
+            if parsed_origin.hostname not in ("127.0.0.1", "localhost"):
+                return JSONResponse(status_code=403, content={"detail": "Cross-Origin requests are forbidden"})
+        # Check Referer if Origin is absent
+        elif referer:
+            parsed_referer = urlparse(referer)
+            if parsed_referer.hostname not in ("127.0.0.1", "localhost"):
+                return JSONResponse(status_code=403, content={"detail": "Cross-Origin requests are forbidden"})
+        # If neither is present, we block it to be strictly secure against simple form POSTs
+        # unless it's a local script (which we'll assume is safe enough, but simple forms don't send origin? 
+        # Actually browsers DO send Origin for POSTs. So we require it or referer).
+        else:
+            # For local CLI clients or scripts, they might not send Origin/Referer.
+            # We allow it, but we check if user-agent looks like a browser.
+            user_agent = request.headers.get("user-agent", "").lower()
+            if "mozilla" in user_agent or "chrome" in user_agent or "safari" in user_agent:
+                return JSONResponse(status_code=403, content={"detail": "Browser requests must provide Origin or Referer"})
+
+    response = await call_next(request)
+    return response
+
 # Serve Frontend
 FRONTEND_DIR = os.path.join(APP_DATA_DIR, "frontend", "out")
 if os.path.exists(FRONTEND_DIR):
@@ -63,7 +100,19 @@ if os.path.exists(FRONTEND_DIR):
 
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str):
-        file_path = os.path.join(FRONTEND_DIR, full_path)
+        # Normalize the path to prevent directory traversal
+        safe_path = os.path.normpath(full_path).lstrip(os.sep)
+        
+        if ".." in safe_path or os.path.isabs(safe_path):
+            return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+
+        file_path = os.path.abspath(os.path.join(FRONTEND_DIR, safe_path))
+        frontend_abs = os.path.abspath(FRONTEND_DIR)
+        
+        # Ensure the resolved file path is within the frontend directory boundaries
+        if not file_path.startswith(frontend_abs):
+            return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+
         if os.path.isfile(file_path):
             return FileResponse(file_path)
         return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))

@@ -9,6 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Form, WebSocket, WebSocketDisconnect, HTTPException
 from werkzeug.utils import secure_filename
 from backend.config import MODELS_DIR, WORKER_TIMEOUT
+from backend.routers.models import KNOWN_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,12 @@ async def upload_audio(
 
     file_id = str(uuid.uuid4())
     secure_name = secure_filename(file.filename)
+    if not secure_name:
+        ext = os.path.splitext(file.filename)[1].lower()
+        secure_name = f"audio_{file_id[:8]}{ext}"
+
+    if model_size not in KNOWN_MODELS:
+        raise HTTPException(status_code=400, detail="Invalid model_size provided")
 
     temp_dir = tempfile.mkdtemp(prefix="transcriber_")
     temp_file_path = os.path.join(temp_dir, secure_name)

@@ -83,10 +83,10 @@ if ($buildJob.ExitCode -ne 0) {
 }
 
 # - 6. Add version to executable name -
-$VersionFile = Join-Path $ProjectRoot "backend\version.py"
+$PyProjectFile = Join-Path $ProjectRoot "pyproject.toml"
 $AppVersion = "Unknown"
-if (Test-Path $VersionFile) {
-    $VersionLine = Get-Content $VersionFile | Select-String "__version__"
+if (Test-Path $PyProjectFile) {
+    $VersionLine = Get-Content $PyProjectFile | Select-String '^version\s*='
     if ($VersionLine) {
         $AppVersion = $VersionLine -replace '.*"([^"]+)".*', '$1'
     }
