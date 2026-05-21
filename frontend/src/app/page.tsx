@@ -1,133 +1,138 @@
 "use client";
 
-import { useState } from "react";
-import { FileAudio, Settings2, Play, Loader2 } from "lucide-react";
+import { useState, useEffect } from "react";
+import { useWebSocket } from "@/hooks/useWebSocket";
+import { useSettings } from "@/hooks/useSettings";
+import { useQueue } from "@/hooks/useQueue";
 
-import { useWebSocket  } from "@/hooks/useWebSocket";
-import { useSettings   } from "@/hooks/useSettings";
-import { useQueue      } from "@/hooks/useQueue";
-
-import { ErrorBoundary        } from "@/components/ErrorBoundary";
-import { DropZone             } from "@/components/DropZone";
-import { FileQueue            } from "@/components/FileQueue";
-import { TranscriptionEditor  } from "@/components/TranscriptionEditor";
-import { SettingsPanel        } from "@/components/SettingsPanel";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { QueuePanel } from "@/components/QueuePanel";
+import { TranscriptView } from "@/components/TranscriptView";
+import { SettingsPanel } from "@/components/SettingsPanel";
+import { Icon } from "@/components/icons";
 
 export default function Home() {
-  // Fix #4: crypto.randomUUID() for proper entropy
   const [clientId] = useState(() => crypto.randomUUID());
   const [showSettings, setShowSettings] = useState(false);
 
   const settings = useSettings();
-  const queue    = useQueue(clientId);
+  const queue = useQueue(clientId);
 
-  // Fix #1: WebSocket with exponential-backoff reconnect
   useWebSocket(clientId, queue.applyProgress);
+
+  // Apply theme and accent globally
+  useEffect(() => {
+    document.documentElement.className = `theme-${settings.theme} accent-${settings.accent} ${settings.theme === 'dark' ? 'dark' : ''}`;
+  }, [settings.theme, settings.accent]);
 
   const handleTranscribeAll = () =>
     queue.transcribeAll({
-      modelSize:   settings.modelSize,
-      language:    settings.language,
+      modelSize: settings.modelSize,
+      language: settings.language,
       temperature: settings.temperature,
-      device:      settings.device,
+      device: settings.device,
       computeType: settings.computeType,
-      hfToken:     settings.hfToken,
-      numWorkers:  settings.numWorkers,
+      hfToken: settings.hfToken,
+      numWorkers: settings.numWorkers,
     });
+
+  const activeCount = queue.filesQueue.filter(f => f.status === "idle" || f.status === "error" || f.status === "queued").length;
+  
+  // Status info for footer
+  const engineStatus = queue.isProcessingAny ? "transcribing" : "engine online";
+  const queueStatus = queue.isQueuePaused ? "paused" : (queue.isProcessingAny ? "running" : "idle");
 
   return (
     <ErrorBoundary>
-      <main className="min-h-screen p-6 lg:p-12 flex flex-col items-center justify-center relative overflow-hidden h-screen max-h-screen">
-
-        {/* Animated background blobs */}
-        <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] rounded-full bg-[var(--accent)] opacity-20 blur-[80px] pointer-events-none transition-all duration-500" />
-        <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] rounded-full bg-purple-500/20 blur-[80px] pointer-events-none transition-all duration-500" />
-
-        <div className="w-full h-full z-10 flex flex-col space-y-6">
-
-          {/* ── Header ── */}
-          <header className="flex items-center justify-between shrink-0">
-            <div className="flex items-center space-x-4">
-              <div className="p-3 rounded-2xl glass-panel">
-                <FileAudio className="w-6 h-6 text-[var(--accent)]" />
-              </div>
-              <div>
-                <h1 className="text-2xl font-bold tracking-tight text-white">AI Transcriber</h1>
-                <p className="text-white/50 text-sm">Pro Edition</p>
-              </div>
+      <div className="h-screen w-full flex flex-col relative overflow-hidden text-[var(--text)] bg-[var(--bg)]">
+        {/* Top bar */}
+        <header className="relative z-10 flex items-center justify-between px-6 py-4 border-b shrink-0" style={{borderColor:'var(--line)'}}>
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center"
+                 style={{
+                   background:'color-mix(in oklch, var(--accent) 14%, transparent)',
+                   border:'1px solid color-mix(in oklch, var(--accent) 30%, transparent)',
+                   boxShadow:'inset 0 1px 0 color-mix(in oklch, var(--accent) 30%, transparent)'
+                 }}>
+              <Icon name="logo" size={18} />
             </div>
-
-            <button
-              onClick={() => setShowSettings(s => !s)}
-              className={`p-3 rounded-xl transition-all ${
-                showSettings
-                  ? "bg-white/10 text-white"
-                  : "glass-panel text-white/50 hover:text-white hover:bg-white/5"
-              }`}
-              aria-label="Toggle settings"
-            >
-              <Settings2 className="w-5 h-5" />
-            </button>
-          </header>
-
-          {/* ── Settings Panel ── */}
-          <SettingsPanel
-            {...settings}
-            isVisible={showSettings}
-          />
-
-          {/* ── Main grid ── */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1 min-h-0">
-
-            {/* Left column */}
-            <div className="lg:col-span-4 flex flex-col space-y-6 min-h-0">
-              <DropZone onFiles={queue.addFiles} />
-
-              <FileQueue
-                filesQueue={queue.filesQueue}
-                selectedLocalId={queue.selectedLocalId}
-                isQueuePaused={queue.isQueuePaused}
-                onSelectFile={queue.setSelectedLocalId}
-                onCancelOrRemove={queue.cancelOrRemove}
-                onTogglePause={queue.togglePause}
-                onClearAll={queue.clearQueue}
-              />
-
-              {/* Start button */}
-              <div className="glass p-5 shrink-0">
-                <button
-                  onClick={handleTranscribeAll}
-                  disabled={!queue.hasIdleFiles || queue.isProcessingAny}
-                  className="w-full accent-button py-2.5 flex items-center justify-center space-x-2 text-sm"
-                >
-                  {queue.isProcessingAny ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Processing Queue…</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-4 h-4" />
-                      <span>
-                        Start All ({queue.filesQueue.filter(f => f.status === "idle" || f.status === "error").length})
-                      </span>
-                    </>
-                  )}
-                </button>
+            <div className="leading-tight">
+              <div className="text-[15px] font-semibold tracking-tight flex items-center gap-2">
+                AiTranscriber
+                <span className="pill" style={{background:'color-mix(in oklch, var(--accent) 14%, transparent)', color:'var(--accent)', border:'1px solid color-mix(in oklch, var(--accent) 28%, transparent)'}}>
+                  {queue.isProcessingAny && <span className="w-1 h-1 rounded-full live-dot" style={{background:'var(--accent)'}}/>}
+                  local
+                </span>
               </div>
-            </div>
-
-            {/* Right column */}
-            <div className="lg:col-span-8 flex flex-col min-h-0">
-              <TranscriptionEditor
-                file={queue.selectedFile}
-                onResultChange={queue.updateResultText}
-              />
+              <div className="text-[11px] mono mt-0.5" style={{color:'var(--text-mut)'}}>whisper-{settings.modelSize} · {settings.device === 'cuda' ? 'gpu' : 'cpu'}</div>
             </div>
           </div>
 
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setShowSettings(true)}
+              className="gear-btn w-9 h-9 rounded-lg flex items-center justify-center transition hover:bg-[var(--bg-3)]"
+              style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}
+              data-tip="Settings"
+            >
+              <Icon name="settings" size={18} />
+            </button>
+          </div>
+        </header>
+
+        {/* Main body */}
+        <div className="flex-1 min-h-0 flex relative z-10">
+          <QueuePanel
+            files={queue.filesQueue}
+            selectedId={queue.selectedLocalId}
+            onSelect={queue.setSelectedLocalId}
+            onAdd={queue.addFiles}
+            onRemove={(id) => {
+              const file = queue.filesQueue.find(f => f.localId === id);
+              if (file) queue.cancelOrRemove(file);
+            }}
+            onClear={queue.clearQueue}
+            queuePaused={queue.isQueuePaused}
+            setQueuePaused={queue.togglePause}
+            onStartAll={handleTranscribeAll}
+            isProcessingAny={queue.isProcessingAny}
+          />
+
+          <main className="min-h-0 flex-1 flex flex-col main-sheen relative z-10 w-full">
+            <TranscriptView
+              file={queue.selectedFile}
+              onUpdateBlock={queue.updateSegmentText}
+              onUpdateFullText={queue.updateResultText}
+            />
+          </main>
         </div>
-      </main>
+
+        {/* Settings slide-over */}
+        <SettingsPanel
+          {...settings}
+          isVisible={showSettings}
+          onClose={() => setShowSettings(false)}
+        />
+
+        {/* Status bar */}
+        <footer className="relative z-10 flex items-center justify-between px-6 h-7 text-[10.5px] mono border-t shrink-0"
+                style={{borderColor:'var(--line)', background:'var(--bg-1)', color:'var(--text-mut)'}}>
+          <div className="flex items-center gap-4">
+            <span className="flex items-center gap-1.5">
+              <span className={`w-1.5 h-1.5 rounded-full ${queue.isProcessingAny ? 'live-dot' : ''}`} style={{background: queue.isProcessingAny ? 'var(--accent)' : '#10b981'}}/>
+              {engineStatus}
+            </span>
+            <span style={{color:'var(--text-dim)'}}>device: {settings.device === 'cuda' ? 'gpu' : 'cpu'}</span>
+          </div>
+          <div className="flex items-center gap-4">
+            <span>{queue.filesQueue.length} files</span>
+            <span className="opacity-60">•</span>
+            <span>queue {queueStatus}</span>
+            <span className="opacity-60">•</span>
+            <span>{settings.theme} · {settings.accent}</span>
+          </div>
+        </footer>
+      </div>
     </ErrorBoundary>
   );
 }

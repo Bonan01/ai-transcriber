@@ -120,6 +120,17 @@ export function useQueue(clientId: string) {
     setFilesQueue(prev => prev.map(f => f.localId === localId ? { ...f, resultText: text } : f));
   }, []);
 
+  const updateSegmentText = useCallback((localId: string, index: number, text: string) => {
+    setFilesQueue(prev => prev.map(f => {
+      if (f.localId !== localId) return f;
+      const newSegments = [...f.segments];
+      if (newSegments[index]) {
+        newSegments[index] = { ...newSegments[index], text };
+      }
+      return { ...f, segments: newSegments };
+    }));
+  }, []);
+
   const hasIdleFiles    = filesQueue.some(f => f.status === "idle" || f.status === "error");
   const isProcessingAny = filesQueue.some(f => isActiveStatus(f.status));
   const selectedFile    = filesQueue.find(f => f.localId === selectedLocalId);
@@ -138,5 +149,6 @@ export function useQueue(clientId: string) {
     clearQueue,
     togglePause,
     updateResultText,
+    updateSegmentText,
   };
 }

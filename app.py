@@ -95,14 +95,14 @@ else:
 
 class Api:
     def __init__(self):
-        self.window = None
+        self._window = None
 
     def set_window(self, window):
-        self.window = window
+        self._window = window
 
     def save_file(self, content, default_filename):
         """Called from Javascript to save a file natively"""
-        if not self.window:
+        if not self._window:
             return False
 
         file_types = ('Text files (*.txt)', 'SRT files (*.srt)', 'All files (*.*)')
@@ -116,7 +116,7 @@ class Api:
         except AttributeError:
             dialog_type = webview.SAVE_DIALOG
 
-        result = self.window.create_file_dialog(
+        result = self._window.create_file_dialog(
             dialog_type,
             directory='',
             save_filename=default_filename,
@@ -192,7 +192,7 @@ if __name__ == '__main__':
 
     window = webview.create_window(
         title="AI Transcriber",
-        url="http://127.0.0.1:8000",
+        url=f"http://127.0.0.1:8000/?_t={time.time()}",
         js_api=api,
         width=1200,
         height=800,
