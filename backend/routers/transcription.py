@@ -4,8 +4,10 @@ import tempfile
 import asyncio
 import logging
 import uuid
+import time
 import multiprocessing as mp
 from typing import Optional
+from collections import defaultdict
 from fastapi import APIRouter, UploadFile, File, Form, WebSocket, WebSocketDisconnect, HTTPException
 from werkzeug.utils import secure_filename
 from backend.config import MODELS_DIR, WORKER_TIMEOUT
@@ -18,15 +20,36 @@ router = APIRouter(tags=["transcription"])
 ALLOWED_EXTENSIONS = {'.mp3', '.mp4', '.wav', '.m4a', '.flac', '.ogg'}
 MAX_FILE_SIZE = 500 * 1024 * 1024  # 500 MB
 
+# Rate limiting: max uploads per client per minute
+RATE_LIMIT_MAX = 20
+RATE_LIMIT_WINDOW = 60  # seconds
+
 transcription_queue = asyncio.Queue()
 active_connections: dict[str, WebSocket] = {}
 active_processes: dict[str, mp.Process] = {}
 queue_state = {"is_paused": False}
 pending_tasks = {}
 
+# Simple in-memory rate limiter: {client_id: [timestamps]}
+_upload_timestamps: dict[str, list] = defaultdict(list)
+
+
 def is_allowed_file(filename: str) -> bool:
     ext = os.path.splitext(filename)[1].lower()
     return ext in ALLOWED_EXTENSIONS
+
+
+def check_rate_limit(client_id: str) -> bool:
+    """Returns True if request is allowed, False if rate limit exceeded."""
+    now = time.monotonic()
+    timestamps = _upload_timestamps[client_id]
+    # Purge old timestamps
+    _upload_timestamps[client_id] = [t for t in timestamps if now - t < RATE_LIMIT_WINDOW]
+    if len(_upload_timestamps[client_id]) >= RATE_LIMIT_MAX:
+        return False
+    _upload_timestamps[client_id].append(now)
+    return True
+
 
 @router.websocket("/ws/{client_id}")
 async def websocket_endpoint(websocket: WebSocket, client_id: str):
@@ -39,12 +62,14 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
         if client_id in active_connections:
             del active_connections[client_id]
 
+
 async def send_progress(client_id: str, message: dict):
     if client_id in active_connections:
         try:
             await active_connections[client_id].send_json(message)
         except Exception as e:
             logger.error(f"Error sending progress to {client_id}: {e}")
+
 
 @router.post("/upload")
 async def upload_audio(
@@ -56,8 +81,14 @@ async def upload_audio(
     num_workers: int = Form(1),
     language: Optional[str] = Form(None),
     temperature: float = Form(0.0),
+    vad_filter: bool = Form(True),
+    vad_threshold: float = Form(0.5),
     file: UploadFile = File(...)
 ):
+    # Rate limiting
+    if not check_rate_limit(client_id):
+        raise HTTPException(status_code=429, detail="Too many uploads. Please wait before uploading more files.")
+
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
 
@@ -72,6 +103,9 @@ async def upload_audio(
 
     if model_size not in KNOWN_MODELS:
         raise HTTPException(status_code=400, detail="Invalid model_size provided")
+
+    # Validate vad_threshold range
+    vad_threshold = max(0.0, min(1.0, vad_threshold))
 
     temp_dir = tempfile.mkdtemp(prefix="transcriber_")
     temp_file_path = os.path.join(temp_dir, secure_name)
@@ -97,7 +131,9 @@ async def upload_audio(
             "hf_token": hf_token,
             "num_workers": num_workers,
             "language": language,
-            "temperature": temperature
+            "temperature": temperature,
+            "vad_filter": vad_filter,
+            "vad_threshold": vad_threshold,
         }
 
         pending_tasks[file_id] = task_data
@@ -111,6 +147,7 @@ async def upload_audio(
         logger.error(f"Upload error: {e}")
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail="Failed to process upload")
+
 
 @router.post("/cancel/{file_id}")
 async def cancel_task(file_id: str):
@@ -129,15 +166,18 @@ async def cancel_task(file_id: str):
 
     return {"status": "not_found"}
 
+
 @router.post("/pause")
 async def pause_queue():
     queue_state["is_paused"] = True
     return {"status": "paused"}
 
+
 @router.post("/resume")
 async def resume_queue():
     queue_state["is_paused"] = False
     return {"status": "resumed"}
+
 
 def transcribe_worker(task_data, progress_queue, result_queue):
     try:
@@ -158,6 +198,8 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         num_workers = task_data.get("num_workers", 1)
         temp_file_path = task_data["temp_file_path"]
         hf_token = task_data.get("hf_token", "")
+        vad_filter = task_data.get("vad_filter", True)
+        vad_threshold = task_data.get("vad_threshold", 0.5)
 
         progress_queue.put({"type": "status", "status": "loading_model", "message": f"Loading '{model_size}' on {device.upper()}..."})
 
@@ -194,16 +236,26 @@ def transcribe_worker(task_data, progress_queue, result_queue):
 
         progress_queue.put({"type": "status", "status": "transcribing", "message": "Starting transcription..."})
 
+        # Build VAD parameters
+        vad_parameters = {}
+        if vad_filter:
+            vad_parameters = {"threshold": vad_threshold}
+
         segments, info = model.transcribe(
             temp_file_path,
             language=language if language != "auto" else None,
             temperature=temperature,
-            vad_filter=True
+            vad_filter=vad_filter,
+            **({"vad_parameters": vad_parameters} if vad_filter and vad_parameters else {})
         )
 
+        # Send duration info so frontend can compute real % progress
+        duration = info.duration if hasattr(info, "duration") and info.duration else 0.0
         progress_queue.put({
             "type": "info",
-            "message": f"Language: {info.language} ({info.language_probability:.2f})"
+            "message": f"Language: {info.language} ({info.language_probability:.2f})",
+            "duration": duration,
+            "detected_language": info.language,
         })
 
         full_text = []
@@ -220,13 +272,15 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                 "type": "progress",
                 "segment": segment.text,
                 "start": segment.start,
-                "end": segment.end
+                "end": segment.end,
+                "duration": duration,
             })
 
         result = {
             "text": "".join(full_text),
             "segments": full_segments,
-            "language": info.language
+            "language": info.language,
+            "duration": duration,
         }
 
         if hf_token:
@@ -276,6 +330,7 @@ def transcribe_worker(task_data, progress_queue, result_queue):
     except Exception as e:
         result_queue.put({"success": False, "error": str(e)})
 
+
 async def process_queue():
     while True:
         if queue_state["is_paused"]:
@@ -322,14 +377,21 @@ async def process_queue():
                     if msg["type"] == "status":
                         await send_progress(client_id, {"file_id": file_id, "status": msg["status"], "message": msg["message"]})
                     elif msg["type"] == "info":
-                        await send_progress(client_id, {"file_id": file_id, "status": "info", "message": msg["message"]})
+                        await send_progress(client_id, {
+                            "file_id": file_id,
+                            "status": "info",
+                            "message": msg["message"],
+                            "duration": msg.get("duration", 0),
+                            "detected_language": msg.get("detected_language"),
+                        })
                     elif msg["type"] == "progress":
                         await send_progress(client_id, {
                             "file_id": file_id,
                             "status": "progress",
                             "segment": msg["segment"],
                             "start": msg["start"],
-                            "end": msg["end"]
+                            "end": msg["end"],
+                            "duration": msg.get("duration", 0),
                         })
 
                 if not result_queue.empty():

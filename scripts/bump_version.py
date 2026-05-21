@@ -81,7 +81,7 @@ def update_pyproject(new_version: str) -> None:
     with open(PYPROJECT_TOML, "w", encoding="utf-8") as f:
         f.write(updated)
 
-    print(f"  ✓ pyproject.toml → {new_version}")
+    print(f"  [OK] pyproject.toml -> {new_version}")
 
 
 def update_version_py(new_version: str) -> None:
@@ -99,7 +99,7 @@ def update_version_py(new_version: str) -> None:
     with open(VERSION_PY, "w", encoding="utf-8") as f:
         f.write(updated)
 
-    print(f"  ✓ backend/version.py → {new_version}")
+    print(f"  [OK] backend/version.py -> {new_version}")
 
 
 def update_package_json(new_version: str) -> None:
@@ -113,7 +113,7 @@ def update_package_json(new_version: str) -> None:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
 
-    print(f"  ✓ frontend/package.json → {new_version}")
+    print(f"  [OK] frontend/package.json -> {new_version}")
 
 
 def git_commit_and_tag(new_version: str) -> None:
@@ -139,7 +139,7 @@ def git_commit_and_tag(new_version: str) -> None:
         timeout=30,
     )
 
-    print(f"  ✓ git commit + tag {tag}")
+    print(f"  [OK] git commit + tag {tag}")
 
 
 def main() -> None:
@@ -171,7 +171,7 @@ def main() -> None:
         print("Use: patch | minor | major | set X.Y.Z | current")
         sys.exit(1)
 
-    print(f"\nBumping version: {current} → {new_version}\n")
+    print(f"\nBumping version: {current} -> {new_version}\n")
 
     update_pyproject(new_version)
     update_version_py(new_version)
@@ -181,7 +181,7 @@ def main() -> None:
         print()
         git_commit_and_tag(new_version)
 
-    print(f"\n✅ Version updated to {new_version}\n")
+    print(f"\n[OK] Version updated to {new_version}\n")
 
 
 if __name__ == "__main__":

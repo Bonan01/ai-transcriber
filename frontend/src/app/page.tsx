@@ -20,11 +20,6 @@ export default function Home() {
 
   useWebSocket(clientId, queue.applyProgress);
 
-  // Apply theme and accent globally
-  useEffect(() => {
-    document.documentElement.className = `theme-${settings.theme} accent-${settings.accent} ${settings.theme === 'dark' ? 'dark' : ''}`;
-  }, [settings.theme, settings.accent]);
-
   const handleTranscribeAll = () =>
     queue.transcribeAll({
       modelSize: settings.modelSize,
@@ -34,10 +29,43 @@ export default function Home() {
       computeType: settings.computeType,
       hfToken: settings.hfToken,
       numWorkers: settings.numWorkers,
+      vadFilter: settings.vadFilter,
+      vadThreshold: settings.vadThreshold,
     });
 
   const activeCount = queue.filesQueue.filter(f => f.status === "idle" || f.status === "error" || f.status === "queued").length;
-  
+
+  // ─── Global keyboard shortcuts ────────────────────────────────────────
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      const isInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+
+      // Enter → Start All (when not in an input field)
+      if (e.key === "Enter" && !isInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (!queue.isProcessingAny && queue.hasIdleFiles && !showSettings) {
+          e.preventDefault();
+          handleTranscribeAll();
+        }
+      }
+
+      // Escape → close settings
+      if (e.key === "Escape" && showSettings) {
+        setShowSettings(false);
+      }
+
+      // Comma → open settings
+      if (e.key === "," && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        setShowSettings(s => !s);
+      }
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue.isProcessingAny, queue.hasIdleFiles, showSettings]);
+
   // Status info for footer
   const engineStatus = queue.isProcessingAny ? "transcribing" : "engine online";
   const queueStatus = queue.isQueuePaused ? "paused" : (queue.isProcessingAny ? "running" : "idle");
@@ -69,11 +97,17 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Keyboard shortcut hint */}
+            <div className="hidden md:flex items-center gap-1 text-[10.5px] mono mr-2" style={{color:'var(--text-mut)'}}>
+              <span className="kbd">↵</span> start
+              <span className="mx-1 opacity-30">·</span>
+              <span className="kbd">⌘,</span> settings
+            </div>
             <button
               onClick={() => setShowSettings(true)}
               className="gear-btn w-9 h-9 rounded-lg flex items-center justify-center transition hover:bg-[var(--bg-3)]"
               style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}
-              data-tip="Settings"
+              data-tip="Settings (⌘,)"
             >
               <Icon name="settings" size={18} />
             </button>
@@ -103,6 +137,7 @@ export default function Home() {
               file={queue.selectedFile}
               onUpdateBlock={queue.updateSegmentText}
               onUpdateFullText={queue.updateResultText}
+              onRenameSpeaker={queue.renameSpeaker}
             />
           </main>
         </div>
@@ -123,6 +158,7 @@ export default function Home() {
               {engineStatus}
             </span>
             <span style={{color:'var(--text-dim)'}}>device: {settings.device === 'cuda' ? 'gpu' : 'cpu'}</span>
+            {settings.vadFilter && <span style={{color:'var(--text-dim)'}}>vad: on</span>}
           </div>
           <div className="flex items-center gap-4">
             <span>{queue.filesQueue.length} files</span>

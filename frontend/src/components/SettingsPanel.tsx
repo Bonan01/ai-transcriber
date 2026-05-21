@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { Icon } from "./icons";
-import { KNOWN_MODELS, ModelInfo, CudaInfo, AccentColor, ThemeMode } from "@/lib/types";
+import { KNOWN_MODELS, ModelInfo, CudaInfo, AccentColor, ThemeMode, WHISPER_LANGUAGES } from "@/lib/types";
 import { api } from "@/lib/api";
 import { ConfirmModal } from "./ConfirmModal";
 
@@ -16,6 +16,8 @@ interface Props {
   hfToken: string; setHfToken: (v: string) => void;
   theme: ThemeMode; setTheme: (v: ThemeMode) => void;
   accent: AccentColor; setAccent: (v: AccentColor) => void;
+  vadFilter: boolean; setVadFilter: (v: boolean) => void;
+  vadThreshold: number; setVadThreshold: (v: number) => void;
   isVisible: boolean;
   onClose: () => void;
 }
@@ -23,25 +25,24 @@ interface Props {
 export function SettingsPanel({
   modelSize, setModelSize, language, setLanguage, temperature, setTemperature,
   device, setDevice, computeType, setComputeType, numWorkers, setNumWorkers,
-  hfToken, setHfToken, theme, setTheme, accent, setAccent, isVisible, onClose
+  hfToken, setHfToken, theme, setTheme, accent, setAccent,
+  vadFilter, setVadFilter, vadThreshold, setVadThreshold,
+  isVisible, onClose
 }: Props) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [cudaInfo, setCudaInfo] = useState<CudaInfo>({ has_cuda: false, has_cublas_pip: false });
   const [appVersion, setAppVersion] = useState<string>("1.0.0");
   const [downloading, setDownloading] = useState<Record<string, boolean>>({});
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, number>>({});
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [spinning, setSpinning] = useState(false);
+  const sseRefs = useRef<Record<string, EventSource>>({});
 
   const refresh = useCallback(async () => {
     try {
-      const [m, c, v] = await Promise.all([
-        api.getModels(),
-        api.getCudaInfo(),
-        api.getVersion()
-      ]);
-      // merge KNOWN_MODELS with downloaded state
+      const [m, c, v] = await Promise.all([api.getModels(), api.getCudaInfo(), api.getVersion()]);
       const known = KNOWN_MODELS.map(km => {
-        const found = m.find((x: any) => x.id === km.id);
+        const found = m.find((x: ModelInfo) => x.id === km.id);
         return found || { ...km, downloaded: false, size_mb: 0 };
       });
       setModels(known);
@@ -50,40 +51,72 @@ export function SettingsPanel({
     } catch { /* ignore */ }
   }, []);
 
+  useEffect(() => { if (isVisible) refresh(); }, [isVisible, refresh]);
+
+  // Cleanup SSE on unmount
   useEffect(() => {
-    if (isVisible) refresh();
-  }, [isVisible, refresh]);
+    return () => { Object.values(sseRefs.current).forEach(es => es.close()); };
+  }, []);
 
   const handleRefreshClick = () => {
     setSpinning(true);
     refresh().finally(() => setTimeout(() => setSpinning(false), 500));
   };
 
+  const startDownloadSSE = (id: string) => {
+    if (sseRefs.current[id]) { sseRefs.current[id].close(); }
+    const es = api.getDownloadProgressSSE(id);
+    sseRefs.current[id] = es;
+    es.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data) as { progress: number; status: string };
+        setDownloadProgress(p => ({ ...p, [id]: data.progress }));
+        if (data.status === 'done' || data.status === 'error') {
+          setDownloading(p => ({ ...p, [id]: false }));
+          setDownloadProgress(p => ({ ...p, [id]: 0 }));
+          es.close();
+          delete sseRefs.current[id];
+          refresh();
+        }
+      } catch { /* ignore */ }
+    };
+    es.onerror = () => {
+      setDownloading(p => ({ ...p, [id]: false }));
+      es.close();
+      delete sseRefs.current[id];
+    };
+  };
+
   const handleDownload = async (id: string) => {
     setDownloading(p => ({ ...p, [id]: true }));
+    setDownloadProgress(p => ({ ...p, [id]: 0 }));
     try {
       await api.downloadModel(id);
-      refresh();
-    } catch { /* ignore */ }
-    setDownloading(p => ({ ...p, [id]: false }));
+      startDownloadSSE(id);
+    } catch {
+      setDownloading(p => ({ ...p, [id]: false }));
+    }
   };
 
   const handleDeleteConfirmed = async () => {
     if (!confirmId) return;
     const id = confirmId;
     setConfirmId(null);
-    try {
-      await api.deleteModel(id);
-      refresh();
-    } catch { /* ignore */ }
+    try { await api.deleteModel(id); refresh(); } catch { /* ignore */ }
   };
 
   const handleInstallCuda = async () => {
-    try {
-      await api.installCuda();
-      refresh();
-    } catch { /* ignore */ }
+    try { await api.installCuda(); refresh(); } catch { /* ignore */ }
   };
+
+  const ACCENT_OPTIONS: { id: AccentColor; color: string }[] = [
+    { id: 'blue',    color: '#3b82f6' },
+    { id: 'emerald', color: '#10b981' },
+    { id: 'purple',  color: '#8b5cf6' },
+    { id: 'rose',    color: '#f43f5e' },
+    { id: 'amber',   color: '#f59e0b' },
+    { id: 'cyan',    color: '#06b6d4' },
+  ];
 
   return (
     <>
@@ -91,11 +124,7 @@ export function SettingsPanel({
       <div
         onClick={onClose}
         className="fixed inset-0 z-40 transition-opacity duration-300"
-        style={{
-          background: 'rgba(0,0,0,0.5)',
-          opacity: isVisible ? 1 : 0,
-          pointerEvents: isVisible ? 'auto' : 'none',
-        }}
+        style={{ background: 'rgba(0,0,0,0.5)', opacity: isVisible ? 1 : 0, pointerEvents: isVisible ? 'auto' : 'none' }}
       />
       {/* panel */}
       <aside
@@ -110,7 +139,7 @@ export function SettingsPanel({
         <div className="px-6 py-5 flex items-center justify-between border-b shrink-0" style={{borderColor:'var(--line)'}}>
           <div>
             <div className="text-[15px] font-semibold tracking-tight">Settings</div>
-            <div className="text-[11px] mono" style={{color:'var(--text-mut)'}}>Transcription & app preferences</div>
+            <div className="text-[11px] mono" style={{color:'var(--text-mut)'}}>Transcription &amp; app preferences</div>
           </div>
           <button onClick={onClose} className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)] transition" style={{color:'var(--text-dim)'}}>
             <Icon name="x" size={16}/>
@@ -126,12 +155,7 @@ export function SettingsPanel({
                 options={KNOWN_MODELS.map(m => ({ value: m.id, label: m.name }))}/>
             </Row>
             <Row label="Language">
-              <Select value={language} onChange={setLanguage}
-                options={[
-                  { value: "auto", label: "Auto-detect" },
-                  { value: "en", label: "English" },
-                  { value: "ru", label: "Russian" }
-                ]}/>
+              <Select value={language} onChange={setLanguage} options={WHISPER_LANGUAGES}/>
             </Row>
             <Row label="Temperature" hint={temperature.toFixed(2)}>
               <input type="range" min="0" max="1" step="0.05"
@@ -145,30 +169,52 @@ export function SettingsPanel({
               <Select value={device} onChange={setDevice}
                 options={[
                   { value: "auto", label: "Auto" },
-                  { value: "cuda", label: "GPU" },
-                  { value: "cpu", label: "CPU" }
+                  { value: "cuda", label: "GPU (CUDA)" },
+                  { value: "cpu",  label: "CPU" }
                 ]}/>
             </Row>
             <Row label="Compute Type">
               <Select value={computeType} onChange={setComputeType}
                 options={[
-                  { value: "auto", label: "Auto" },
-                  { value: "float16", label: "FP16" },
-                  { value: "int8", label: "INT8" },
-                  { value: "int8_float16", label: "INT8+FP16" }
+                  { value: "auto",          label: "Auto" },
+                  { value: "float16",       label: "FP16 (GPU)" },
+                  { value: "int8",          label: "INT8 (CPU)" },
+                  { value: "int8_float16",  label: "INT8+FP16" }
                 ]}/>
             </Row>
             <Row label="CPU Threads" hint={numWorkers.toString()} disabled={device === 'cuda'}>
-              <input type="range" min="1" max="4" step="1"
+              <input type="range" min="1" max="8" step="1"
                 disabled={device === 'cuda'}
                 value={numWorkers} onChange={(e) => setNumWorkers(parseInt(e.target.value))}/>
             </Row>
           </Section>
 
+          {/* VAD */}
+          <Section title="Voice Activity Detection">
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-[12.5px]" style={{color:'var(--text-dim)'}}>VAD Filter</div>
+                  <div className="text-[11px] mono mt-0.5" style={{color:'var(--text-mut)'}}>Skip silence, improve speed</div>
+                </div>
+                <ToggleSwitch value={vadFilter} onChange={setVadFilter}/>
+              </div>
+              {vadFilter && (
+                <Row label="Sensitivity" hint={vadThreshold.toFixed(2)}>
+                  <input type="range" min="0.1" max="0.9" step="0.05"
+                    value={vadThreshold} onChange={(e) => setVadThreshold(parseFloat(e.target.value))}/>
+                </Row>
+              )}
+              <div className="text-[11px] mono px-2 py-1.5 rounded" style={{background:'color-mix(in oklch, var(--accent) 8%, transparent)', color:'var(--text-dim)', border:'1px solid color-mix(in oklch, var(--accent) 20%, transparent)'}}>
+                Higher sensitivity = more aggressive silence removal
+              </div>
+            </div>
+          </Section>
+
           {/* HuggingFace Token */}
           <Section title="HuggingFace">
             <div className="flex flex-col gap-1.5">
-              <label className="text-[11.5px] mono" style={{color:'var(--text-dim)'}}>Access Token</label>
+              <label className="text-[11.5px] mono" style={{color:'var(--text-dim)'}}>Access Token (for Diarization)</label>
               <input
                 type="password"
                 value={hfToken}
@@ -177,9 +223,15 @@ export function SettingsPanel({
                 className="w-full h-9 px-3 rounded-md text-[12.5px] mono outline-none transition"
                 style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)'}}
               />
-              <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer" className="text-[11.5px] inline-flex items-center gap-1 self-start mt-0.5 hover:underline" style={{color:'var(--accent)'}}>
-                Get Token <Icon name="external" size={10}/>
-              </a>
+              <div className="flex items-center justify-between">
+                <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer"
+                   className="text-[11.5px] inline-flex items-center gap-1 mt-0.5 hover:underline" style={{color:'var(--accent)'}}>
+                  Get Token <Icon name="external" size={10}/>
+                </a>
+                <span className="text-[10.5px] mono flex items-center gap-1" style={{color:'var(--text-mut)'}}>
+                  <Icon name="shield" size={10}/> session only
+                </span>
+              </div>
             </div>
           </Section>
 
@@ -187,27 +239,26 @@ export function SettingsPanel({
           <Section title="Appearance">
             <Row label="Theme">
               <div className="flex gap-1 p-1 rounded-md" style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
-                {(["light", "dark"] as ThemeMode[]).map(t => (
-                  <button key={t} onClick={() => setTheme(t)}
-                    className="flex-1 h-7 px-3 rounded-[5px] text-[11.5px] font-medium capitalize flex items-center justify-center gap-1.5 transition"
+                {([
+                  { value: "dark" as ThemeMode,   icon: 'moon',    label: 'Dark' },
+                  { value: "light" as ThemeMode,  icon: 'sun',     label: 'Light' },
+                  { value: "system" as ThemeMode, icon: 'monitor', label: 'System' },
+                ]).map(t => (
+                  <button key={t.value} onClick={() => setTheme(t.value)}
+                    className="flex-1 h-7 px-2 rounded-[5px] text-[11px] font-medium capitalize flex items-center justify-center gap-1 transition"
                     style={{
-                      background: theme === t ? 'var(--bg-3)' : 'transparent',
-                      color: theme === t ? 'var(--text)' : 'var(--text-mut)',
+                      background: theme === t.value ? 'var(--bg-3)' : 'transparent',
+                      color: theme === t.value ? 'var(--text)' : 'var(--text-mut)',
                     }}>
-                    <Icon name={t === 'light' ? 'sun' : 'moon'} size={12}/>
-                    {t}
+                    <Icon name={t.icon} size={11}/> {t.label}
                   </button>
                 ))}
               </div>
             </Row>
             <Row label="Accent">
-              <div className="flex gap-2.5 items-center">
-                {[
-                  { id:'blue',    color:'#3b82f6' },
-                  { id:'emerald', color:'#10b981' },
-                  { id:'purple',  color:'#8b5cf6' },
-                ].map(c => (
-                  <button key={c.id} onClick={() => setAccent(c.id as AccentColor)}
+              <div className="flex gap-2.5 items-center flex-wrap">
+                {ACCENT_OPTIONS.map(c => (
+                  <button key={c.id} onClick={() => setAccent(c.id)}
                     className="swatch w-7 h-7 rounded-full flex items-center justify-center"
                     style={{
                       background: c.color,
@@ -242,31 +293,55 @@ export function SettingsPanel({
           {/* Models */}
           <Section title="Models">
             <div className="flex flex-col gap-1">
-              {models.map(m => (
-                <div key={m.id} className="flex items-center justify-between py-1.5 border-b border-transparent hover:border-[var(--line-2)] transition-colors px-1 -mx-1 rounded-md hover:bg-[var(--bg-2)]">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-1.5 h-1.5 rounded-full" style={{background: m.downloaded ? '#10b981' : 'var(--text-mut)'}}/>
-                    <span className="text-[12.5px] mono truncate max-w-[100px]" title={m.name}>{m.id}</span>
-                    {m.size_mb > 0 && <span className="text-[11px] mono shrink-0" style={{color:'var(--text-mut)'}}>{(m.size_mb >= 1024 ? (m.size_mb/1024).toFixed(1)+' GB' : m.size_mb+' MB')}</span>}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {m.downloaded ? (
-                      <>
-                        <button onClick={() => handleDownload(m.id)} disabled={downloading[m.id]} data-tip="Re-download" className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--text-dim)'}}>
-                          {downloading[m.id] ? <span className="spin inline-flex"><Icon name="refresh" size={12}/></span> : <Icon name="refresh" size={12}/>}
-                        </button>
-                        <button onClick={() => setConfirmId(m.id)} data-tip="Delete" className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)] hover:text-[var(--danger)]" style={{color:'var(--text-dim)'}}>
-                          <Icon name="trash" size={12}/>
-                        </button>
-                      </>
-                    ) : (
-                      <button onClick={() => handleDownload(m.id)} disabled={downloading[m.id]} data-tip="Download" className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--accent)'}}>
-                        {downloading[m.id] ? <span className="spin inline-flex"><Icon name="refresh" size={12}/></span> : <Icon name="download" size={12}/>}
-                      </button>
+              {models.map(m => {
+                const isDownloading = downloading[m.id];
+                const pct = downloadProgress[m.id] ?? 0;
+                return (
+                  <div key={m.id} className="flex flex-col py-1.5 border-b border-transparent hover:border-[var(--line-2)] transition-colors px-1 -mx-1 rounded-md hover:bg-[var(--bg-2)]">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-1.5 h-1.5 rounded-full" style={{background: m.downloaded ? '#10b981' : 'var(--text-mut)'}}/>
+                        <span className="text-[12.5px] mono truncate max-w-[110px]" title={m.name}>{m.id}</span>
+                        {m.size_mb > 0 && <span className="text-[11px] mono shrink-0" style={{color:'var(--text-mut)'}}>{m.size_mb >= 1024 ? (m.size_mb/1024).toFixed(1)+' GB' : m.size_mb+' MB'}</span>}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {m.downloaded ? (
+                          <>
+                            <button onClick={() => handleDownload(m.id)} disabled={isDownloading} data-tip="Re-download"
+                              className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--text-dim)'}}>
+                              {isDownloading ? <span className="spin inline-flex"><Icon name="refresh" size={12}/></span> : <Icon name="refresh" size={12}/>}
+                            </button>
+                            <button onClick={() => setConfirmId(m.id)} data-tip="Delete"
+                              className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)] hover:text-[var(--danger)]" style={{color:'var(--text-dim)'}}>
+                              <Icon name="trash" size={12}/>
+                            </button>
+                          </>
+                        ) : (
+                          <button onClick={() => handleDownload(m.id)} disabled={isDownloading} data-tip="Download"
+                            className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--accent)'}}>
+                            {isDownloading ? <span className="spin inline-flex"><Icon name="refresh" size={12}/></span> : <Icon name="download" size={12}/>}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {/* Download progress bar */}
+                    {isDownloading && (
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <div className="flex-1 h-[3px] rounded-full overflow-hidden" style={{background:'var(--bg-3)'}}>
+                          {pct > 0 ? (
+                            <div className="h-full rounded-full transition-all duration-500" style={{width:`${pct}%`, background:'var(--accent)'}}/>
+                          ) : (
+                            <div className="h-full rounded-full stripes relative" style={{width:'100%', background:'var(--accent)'}}>
+                              <div className="absolute inset-0 shimmer"/>
+                            </div>
+                          )}
+                        </div>
+                        {pct > 0 && <span className="text-[10px] mono shrink-0" style={{color:'var(--text-mut)'}}>{pct}%</span>}
+                      </div>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Section>
 
@@ -303,7 +378,7 @@ function Section({ title, right, children }: { title: string, right?: React.Reac
 
 function Row({ label, hint, disabled, children }: { label: string, hint?: string, disabled?: boolean, children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[110px_1fr] items-center gap-4" style={{opacity: disabled ? 0.5 : 1}}>
+    <div className="grid grid-cols-[120px_1fr] items-center gap-4" style={{opacity: disabled ? 0.5 : 1}}>
       <div className="text-[12.5px]" style={{color:'var(--text-dim)'}}>
         {label}
         {hint && <span className="ml-2 mono text-[11px]" style={{color:'var(--text-mut)'}}>{hint}</span>}
@@ -332,5 +407,25 @@ function SysRow({ k, v, bad }: { k: string, v: string, bad?: boolean }) {
       <span style={{color:'var(--text-mut)'}}>{k}</span>
       <span className="mono" style={{color: bad ? 'var(--danger)' : 'var(--text)'}}>{v}</span>
     </div>
+  );
+}
+
+function ToggleSwitch({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button
+      onClick={() => onChange(!value)}
+      className="relative w-10 h-5 rounded-full transition-colors duration-200 shrink-0"
+      style={{
+        background: value ? 'var(--accent)' : 'var(--bg-3)',
+        border: '1px solid ' + (value ? 'var(--accent)' : 'var(--line)'),
+      }}
+      role="switch"
+      aria-checked={value}
+    >
+      <span
+        className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"
+        style={{ transform: value ? 'translateX(20px)' : 'translateX(0)' }}
+      />
+    </button>
   );
 }

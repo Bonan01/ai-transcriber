@@ -1,15 +1,13 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Icon } from "./icons";
 import { QueuedFile, isActiveStatus, Segment } from "@/lib/types";
 import { formatTime } from "@/lib/formatTime";
 
 declare global {
   interface Window {
-    pywebview?: {
-      api: { save_file: (content: string, filename: string) => Promise<boolean> };
-    };
+    pywebview?: { api: { save_file: (content: string, filename: string) => Promise<boolean> } };
   }
 }
 
@@ -17,22 +15,107 @@ interface Props {
   file: QueuedFile | undefined;
   onUpdateBlock: (localId: string, index: number, text: string) => void;
   onUpdateFullText: (localId: string, text: string) => void;
+  onRenameSpeaker: (localId: string, oldName: string, newName: string) => void;
 }
 
-export function TranscriptView({ file, onUpdateBlock, onUpdateFullText }: Props) {
-  const [exportOpen, setExportOpen] = useState(false);
-  const exportRef = useRef<HTMLDivElement>(null);
+const playbackCache = new Map<string, number>();
 
-  // Close export dropdown when clicking outside
+export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRenameSpeaker }: Props) {
+  const [exportOpen, setExportOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showSearch, setShowSearch] = useState(false);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioTime, setAudioTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  const [audioVolume, setAudioVolume] = useState(1);
+  const [audioMuted, setAudioMuted] = useState(false);
+  const [showPlayer, setShowPlayer] = useState(false);
+  const exportRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+
+  // Close export dropdown on outside click
   useEffect(() => {
     const onDoc = (e: MouseEvent) => {
-      if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
-        setExportOpen(false);
-      }
+      if (exportRef.current && !exportRef.current.contains(e.target as Node)) setExportOpen(false);
     };
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, []);
+
+  // Focus search on toggle
+  useEffect(() => {
+    if (showSearch) setTimeout(() => searchRef.current?.focus(), 50);
+    else setSearchQuery("");
+  }, [showSearch]);
+
+  // Keyboard shortcut: Ctrl+F for search
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'f' && file) {
+        e.preventDefault();
+        setShowSearch(s => !s);
+      }
+      if (e.key === 'Escape' && showSearch) setShowSearch(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [file, showSearch]);
+
+  // Create audio URL when file changes
+  useEffect(() => {
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    if (file?.file && file.file.size > 0) {
+      const url = URL.createObjectURL(file.file);
+      setAudioUrl(url);
+      setShowPlayer(true);
+    } else {
+      setAudioUrl(null);
+      setShowPlayer(false);
+    }
+    const cachedTime = file ? playbackCache.get(file.localId) ?? 0 : 0;
+    setAudioTime(cachedTime);
+    setAudioPlaying(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file?.localId]);
+
+  const seekTo = useCallback((time: number) => {
+    if (audioRef.current) {
+      audioRef.current.currentTime = time;
+      audioRef.current.play();
+      setAudioPlaying(true);
+    }
+  }, []);
+
+  const togglePlay = useCallback(() => {
+    if (!audioRef.current) return;
+    if (!audioRef.current.paused) { audioRef.current.pause(); setAudioPlaying(false); }
+    else { audioRef.current.play(); setAudioPlaying(true); }
+  }, []);
+
+  // Player keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (!audioRef.current || !showPlayer) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - 5);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        audioRef.current.currentTime = Math.min(audioRef.current.duration || 0, audioRef.current.currentTime + 5);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showPlayer, togglePlay]);
 
   if (!file) {
     return (
@@ -49,61 +132,110 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText }: Props)
             <Icon name="file-doc" size={26}/>
           </div>
           <div className="text-[14px] font-medium" style={{color:'var(--text-dim)'}}>No file selected</div>
-          <div className="text-[12px] mt-1" style={{color:'var(--text-mut)'}}>Select a file from the queue to view its transcription</div>
+          <div className="text-[12px] mt-1">Select a file from the queue to view its transcription</div>
         </div>
       </div>
     );
   }
 
-  const doExport = async (fmt: 'txt' | 'srt') => {
+  const doExport = async (fmt: 'txt' | 'srt' | 'vtt' | 'json') => {
     setExportOpen(false);
     let content = "";
+    const segs = file.segments;
+
     if (fmt === 'srt') {
-      content = file.segments.map((b, i) => {
+      content = segs.map((b, i) => {
         const t = b.speaker ? `[${b.speaker}]: ${b.text.trim()}` : b.text.trim();
-        return `${i+1}\n${formatTime(b.start)} --> ${formatTime(b.end)}\n${t}\n`;
+        return `${i+1}\n${formatTime(b.start, true)} --> ${formatTime(b.end, true)}\n${t}\n`;
       }).join('\n');
+    } else if (fmt === 'vtt') {
+      content = "WEBVTT\n\n" + segs.map((b, i) => {
+        const t = b.speaker ? `<v ${b.speaker}>${b.text.trim()}` : b.text.trim();
+        return `${i+1}\n${formatTime(b.start, true, '.')} --> ${formatTime(b.end, true, '.')}\n${t}\n`;
+      }).join('\n');
+    } else if (fmt === 'json') {
+      content = JSON.stringify({
+        filename: file.file.name,
+        language: file.detectedLanguage,
+        duration: file.duration,
+        segments: segs,
+        text: file.resultText,
+      }, null, 2);
     } else {
-      if (file.segments.length > 0) {
-        content = file.segments.map(b => (b.speaker ? `[${b.speaker}] ` : '') + b.text.trim()).join('\n\n');
-      } else {
-        content = file.resultText;
-      }
+      content = segs.length > 0
+        ? segs.map(b => (b.speaker ? `[${b.speaker}] ` : '') + b.text.trim()).join('\n\n')
+        : file.resultText;
     }
 
-    // Save using pywebview if available (desktop app mode)
     if (window.pywebview?.api) {
       await window.pywebview.api.save_file(content, `${file.file.name}.${fmt}`);
       return;
     }
-
-    const blob = new Blob([content], { type: 'text/plain' });
+    const blob = new Blob([content], { type: fmt === 'json' ? 'application/json' : 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; 
-    a.download = file.file.name.replace(/\.[^.]+$/, '') + '.' + fmt;
-    a.click(); 
-    URL.revokeObjectURL(url);
+    a.href = url; a.download = file.file.name.replace(/\.[^.]+$/, '') + '.' + fmt;
+    a.click(); URL.revokeObjectURL(url);
   };
 
   const copyToClipboard = () => {
     setExportOpen(false);
-    let content = file.segments.length > 0 
+    const content = file.segments.length > 0
       ? file.segments.map(b => (b.speaker ? `[${b.speaker}] ` : '') + b.text.trim()).join('\n\n')
       : file.resultText;
     navigator.clipboard.writeText(content);
   };
 
   const isActive = isActiveStatus(file.status);
+  const durationStr = file.duration ? formatTime(file.duration) : file.segments.length > 0 ? formatTime(file.segments[file.segments.length - 1].end) : "—:—";
 
-  // Derive some meta info
-  const lang = "Auto"; // Ideally from settings, or from progress payload if available
-  const durationStr = file.segments.length > 0 ? formatTime(file.segments[file.segments.length - 1].end) : "—:—";
+  // Stats
+  const wordCount = file.resultText.trim().split(/\s+/).filter(Boolean).length;
+  const processingTimeSec = file.processingStartedAt && file.processingEndedAt
+    ? Math.round((file.processingEndedAt - file.processingStartedAt) / 1000)
+    : null;
+
+  // Search: find matching segment indices
+  const searchLower = searchQuery.toLowerCase().trim();
+  const matchIndices = new Set<number>();
+  if (searchLower) {
+    file.segments.forEach((seg, i) => {
+      if (seg.text.toLowerCase().includes(searchLower) || seg.speaker?.toLowerCase().includes(searchLower)) {
+        matchIndices.add(i);
+      }
+    });
+  }
 
   return (
     <div className="flex flex-col h-full z-10 w-full overflow-hidden">
+      {/* Hidden audio element */}
+      {audioUrl && (
+        <audio
+          ref={audioRef}
+          src={audioUrl}
+          onLoadedMetadata={() => {
+            if (audioRef.current && file) {
+              const cachedTime = playbackCache.get(file.localId) ?? 0;
+              audioRef.current.currentTime = cachedTime;
+              setAudioTime(cachedTime);
+            }
+          }}
+          onTimeUpdate={() => {
+            const t = audioRef.current?.currentTime ?? 0;
+            setAudioTime(t);
+            if (file) playbackCache.set(file.localId, t);
+          }}
+          onDurationChange={() => setAudioDuration(audioRef.current?.duration ?? 0)}
+          onEnded={() => setAudioPlaying(false)}
+          onVolumeChange={() => {
+            setAudioVolume(audioRef.current?.volume ?? 1);
+            setAudioMuted(audioRef.current?.muted ?? false);
+          }}
+        />
+      )}
+
       {/* Header */}
-      <div className="px-8 pt-7 pb-5 flex items-start justify-between gap-6 border-b relative shrink-0" style={{borderColor:'var(--line)'}}>
+      <div className="px-8 pt-7 pb-4 flex items-start justify-between gap-6 border-b relative shrink-0" style={{borderColor:'var(--line)'}}>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 mb-1 text-[11px] mono uppercase tracking-wider" style={{color:'var(--text-mut)'}}>
             <Icon name="file-doc" size={12}/>
@@ -111,9 +243,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText }: Props)
             <span className="opacity-40">/</span>
             <span style={{color:'var(--text-dim)'}}>{isActive ? file.message : 'ready to edit'}</span>
           </div>
-          <h1 className="text-[22px] font-semibold tracking-tight truncate flex items-center gap-3" title={file.file.name}>
-            {file.file.name}
-          </h1>
+          <h1 className="text-[22px] font-semibold tracking-tight truncate" title={file.file.name}>{file.file.name}</h1>
           <div className="flex items-center gap-2 mt-2 text-[11.5px] mono flex-wrap" style={{color:'var(--text-dim)'}}>
             <span className="pill" style={{background:'var(--bg-3)', color:'var(--text-dim)'}}>
               <Icon name="clock" size={10}/> {durationStr}
@@ -121,51 +251,110 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText }: Props)
             <span className="pill" style={{background:'var(--bg-3)', color:'var(--text-dim)'}}>
               {file.segments.length} segments
             </span>
+            {wordCount > 0 && (
+              <span className="pill" style={{background:'var(--bg-3)', color:'var(--text-dim)'}}>
+                {wordCount.toLocaleString()} words
+              </span>
+            )}
+            {file.detectedLanguage && (
+              <span className="pill" style={{background:'color-mix(in oklch, var(--accent) 12%, transparent)', color:'var(--accent)', border:'1px solid color-mix(in oklch, var(--accent) 25%, transparent)'}}>
+                {file.detectedLanguage.toUpperCase()}
+              </span>
+            )}
+            {processingTimeSec !== null && (
+              <span className="pill" style={{background:'var(--bg-3)', color:'var(--text-mut)'}}>
+                <Icon name="zap" size={10}/> {processingTimeSec}s
+              </span>
+            )}
           </div>
         </div>
 
-        {/* Export dropdown */}
-        {file.status === 'done' && (
-          <div ref={exportRef} className="relative shrink-0">
-            <button
-              onClick={() => setExportOpen(o => !o)}
-              className="h-9 px-3.5 rounded-lg text-[12.5px] font-medium flex items-center gap-2 transition hover:bg-[var(--bg-3)]"
-              style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}
-            >
-              <Icon name="download" size={13}/>
-              Export
-              <Icon name="chevron-down" size={12} className="opacity-70"/>
-            </button>
-            {exportOpen && (
-              <div className="menu-pop absolute right-0 top-[calc(100%+6px)] z-20 rounded-lg overflow-hidden min-w-[200px] p-1 shadow-2xl"
-                   style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
-                {[
-                  { fmt: 'txt' as const, label: 'Plain text',  ext: '.txt', kbd:'T' },
-                  { fmt: 'srt' as const, label: 'Subtitles',   ext: '.srt', kbd:'S' },
-                ].map(o => (
-                  <button key={o.fmt} onClick={() => doExport(o.fmt)}
-                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-left text-[12.5px] hover:bg-[var(--bg-3)] transition">
-                    <span className="flex items-center gap-2.5">
-                      <Icon name="file-doc" size={13} className="opacity-60"/>
-                      <span className="font-medium">{o.label}</span>
-                      <span className="mono text-[10.5px]" style={{color:'var(--text-mut)'}}>{o.ext}</span>
-                    </span>
-                    <span className="kbd">{o.kbd}</span>
+        {/* Toolbar */}
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Search toggle */}
+          <button
+            onClick={() => setShowSearch(s => !s)}
+            className="w-9 h-9 rounded-lg flex items-center justify-center transition hover:bg-[var(--bg-3)]"
+            style={{
+              border: '1px solid var(--line)',
+              background: showSearch ? 'color-mix(in oklch, var(--accent) 12%, var(--bg-2))' : 'var(--bg-2)',
+              color: showSearch ? 'var(--accent)' : 'var(--text-dim)',
+            }}
+            data-tip="Search (Ctrl+F)"
+          >
+            <Icon name="search" size={15}/>
+          </button>
+
+          {/* Export */}
+          {file.status === 'done' && (
+            <div ref={exportRef} className="relative">
+              <button
+                onClick={() => setExportOpen(o => !o)}
+                className="h-9 px-3.5 rounded-lg text-[12.5px] font-medium flex items-center gap-2 transition hover:bg-[var(--bg-3)]"
+                style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}
+              >
+                <Icon name="download" size={13}/>
+                Export
+                <Icon name="chevron-down" size={12} className="opacity-70"/>
+              </button>
+              {exportOpen && (
+                <div className="menu-pop absolute right-0 top-[calc(100%+6px)] z-20 rounded-lg overflow-hidden min-w-[210px] p-1 shadow-2xl"
+                     style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
+                  {[
+                    { fmt: 'txt' as const, label: 'Plain text',    ext: '.txt', kbd:'T' },
+                    { fmt: 'srt' as const, label: 'Subtitles SRT', ext: '.srt', kbd:'S' },
+                    { fmt: 'vtt' as const, label: 'Web VTT',       ext: '.vtt', kbd:'V' },
+                    { fmt: 'json' as const, label: 'JSON data',    ext: '.json', kbd:'J' },
+                  ].map(o => (
+                    <button key={o.fmt} onClick={() => doExport(o.fmt)}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-left text-[12.5px] hover:bg-[var(--bg-3)] transition">
+                      <span className="flex items-center gap-2.5">
+                        <Icon name="file-doc" size={13} className="opacity-60"/>
+                        <span className="font-medium">{o.label}</span>
+                        <span className="mono text-[10.5px]" style={{color:'var(--text-mut)'}}>{o.ext}</span>
+                      </span>
+                      <span className="kbd">{o.kbd}</span>
+                    </button>
+                  ))}
+                  <div className="sec-divider my-1"/>
+                  <button onClick={copyToClipboard}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[12px] hover:bg-[var(--bg-3)] transition"
+                    style={{color:'var(--text-mut)'}}>
+                    <Icon name="copy" size={12}/>
+                    <span>Copy to clipboard</span>
                   </button>
-                ))}
-                <div className="sec-divider my-1"/>
-                <button onClick={copyToClipboard}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[12px] hover:bg-[var(--bg-3)] transition"
-                  style={{color:'var(--text-mut)'}}>
-                  <Icon name="download" size={12}/>
-                  <span>Copy to clipboard</span>
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
+      {/* Search bar */}
+      {showSearch && (
+        <div className="px-8 py-2 border-b flex items-center gap-3 shrink-0" style={{borderColor:'var(--line)', background:'var(--bg-1)'}}>
+          <span style={{color:'var(--text-mut)'}}><Icon name="search" size={14}/></span>
+          <input
+            ref={searchRef}
+            type="text"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="Search in transcript..."
+            className="flex-1 bg-transparent text-[13px] outline-none"
+            style={{color:'var(--text)'}}
+          />
+          {searchQuery && (
+            <span className="text-[11px] mono" style={{color:'var(--text-mut)'}}>
+              {matchIndices.size} match{matchIndices.size !== 1 ? 'es' : ''}
+            </span>
+          )}
+          <button onClick={() => setShowSearch(false)} style={{color:'var(--text-mut)'}} className="hover:text-[var(--text)] transition">
+            <Icon name="x" size={13}/>
+          </button>
+        </div>
+      )}
+
+      {/* Progress bar */}
       {isActive && (
         <div className="w-full h-1 shrink-0 overflow-hidden" style={{background:'var(--bg-3)'}}>
           <div className="h-full relative stripes" style={{width: '100%', background:'var(--accent)'}}>
@@ -174,20 +363,55 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText }: Props)
         </div>
       )}
 
-      {/* Blocks or Full Text */}
+      {/* Audio player */}
+      {showPlayer && audioUrl && (
+        <div className="px-8 py-2 border-b shrink-0 flex items-center gap-3" style={{borderColor:'var(--line)', background:'var(--bg-1)'}}>
+          <button onClick={togglePlay}
+            className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)] transition"
+            style={{color:'var(--accent)', border:'1px solid color-mix(in oklch, var(--accent) 30%, transparent)'}}>
+            <Icon name={audioPlaying ? 'pause' : 'play'} size={12}/>
+          </button>
+          <span className="text-[10.5px] mono shrink-0" style={{color:'var(--text-mut)'}}>{formatTime(audioTime)}</span>
+          <div className="flex-1 relative h-1 rounded-full cursor-pointer" style={{background:'var(--bg-3)'}}
+            onClick={e => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const pct = (e.clientX - rect.left) / rect.width;
+              if (audioRef.current) audioRef.current.currentTime = pct * audioDuration;
+            }}>
+            <div className="h-full rounded-full transition-all" style={{width: audioDuration ? `${(audioTime/audioDuration)*100}%` : '0%', background:'var(--accent)'}}/>
+          </div>
+          <span className="text-[10.5px] mono shrink-0" style={{color:'var(--text-mut)'}}>{formatTime(audioDuration)}</span>
+          <button onClick={() => { if(audioRef.current) { audioRef.current.muted = !audioRef.current.muted; }}}
+            className="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--bg-3)] transition"
+            style={{color:'var(--text-mut)'}}>
+            <Icon name={audioMuted || audioVolume === 0 ? 'volume-x' : 'volume'} size={12}/>
+          </button>
+        </div>
+      )}
+
+      {/* Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 custom-scrollbar">
         <div className="max-w-[820px] mx-auto flex flex-col gap-3">
           {file.segments.length > 0 ? (
             <>
-              {file.segments.map((b, i) => (
-                <div key={i} className="fade-up" style={{animationDelay: (Math.min(i, 20) * 40) + 'ms'}}>
-                  <SpeakerBlock 
-                    block={b} 
-                    onChange={(t) => onUpdateBlock(file.localId, i, t)}
-                    readOnly={isActive}
-                  />
-                </div>
-              ))}
+              {file.segments.map((b, i) => {
+                const isMatch = searchLower ? matchIndices.has(i) : true;
+                const isDimmed = searchLower && !isMatch;
+                return (
+                  <div key={i} className="fade-up" style={{animationDelay: (Math.min(i, 20) * 40) + 'ms', opacity: isDimmed ? 0.25 : 1, transition: 'opacity .2s'}}>
+                    <SpeakerBlock
+                      block={b}
+                      onChange={(t) => onUpdateBlock(file.localId, i, t)}
+                      onRenameSpeaker={(oldN, newN) => onRenameSpeaker(file.localId, oldN, newN)}
+                      onSeek={seekTo}
+                      readOnly={isActive}
+                      searchQuery={searchLower}
+                      isActiveSegment={audioTime >= b.start && audioTime < b.end}
+                      isPlaying={audioPlaying}
+                    />
+                  </div>
+                );
+              })}
               <div className="text-center text-[11px] mono mt-4 mb-2" style={{color:'var(--text-mut)'}}>
                 — end of transcript —
               </div>
@@ -212,21 +436,50 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText }: Props)
   );
 }
 
+function highlightText(text: string, query: string): React.ReactNode {
+  if (!query) return text;
+  const idx = text.toLowerCase().indexOf(query.toLowerCase());
+  if (idx === -1) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark className="search-highlight">{text.slice(idx, idx + query.length)}</mark>
+      {highlightText(text.slice(idx + query.length), query)}
+    </>
+  );
+}
+
 function speakerColor(speakerLabel?: string) {
   if (!speakerLabel) return 'var(--text-mut)';
-  // simple hash to color
   let hash = 0;
-  for (let i = 0; i < speakerLabel.length; i++) {
-    hash = speakerLabel.charCodeAt(i) + ((hash << 5) - hash);
-  }
+  for (let i = 0; i < speakerLabel.length; i++) hash = speakerLabel.charCodeAt(i) + ((hash << 5) - hash);
   const palette = ['#3b82f6', '#10b981', '#f59e0b', '#a855f7', '#ef4444', '#ec4899'];
   return palette[Math.abs(hash) % palette.length];
 }
 
-function SpeakerBlock({ block, onChange, readOnly }: { block: Segment, onChange: (t: string) => void, readOnly: boolean }) {
+function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, searchQuery, isActiveSegment, isPlaying }: {
+  block: Segment;
+  onChange: (t: string) => void;
+  onRenameSpeaker: (oldName: string, newName: string) => void;
+  onSeek: (time: number) => void;
+  readOnly: boolean;
+  searchQuery: string;
+  isActiveSegment: boolean;
+  isPlaying: boolean;
+}) {
   const [editing, setEditing] = useState(false);
+  const [renamingMode, setRenamingMode] = useState(false);
+  const [renameValue, setRenameValue] = useState(block.speaker ?? "");
   const taRef = useRef<HTMLTextAreaElement>(null);
-  
+  const renameRef = useRef<HTMLInputElement>(null);
+  const blockRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isActiveSegment && isPlaying && blockRef.current) {
+      blockRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [isActiveSegment, isPlaying]);
+
   useEffect(() => {
     if (editing && taRef.current) {
       taRef.current.focus();
@@ -235,11 +488,21 @@ function SpeakerBlock({ block, onChange, readOnly }: { block: Segment, onChange:
     }
   }, [editing]);
 
+  useEffect(() => {
+    if (renamingMode) setTimeout(() => renameRef.current?.focus(), 30);
+  }, [renamingMode]);
+
   const color = speakerColor(block.speaker);
   const timeStr = formatTime(block.start);
 
+  const submitRename = () => {
+    if (block.speaker) onRenameSpeaker(block.speaker, renameValue);
+    setRenamingMode(false);
+  };
+
   return (
-    <div className="sp-block rounded-xl p-4 group relative" style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
+    <div ref={blockRef} className={`sp-block rounded-xl p-4 group relative ${isActiveSegment ? 'sp-block-active' : ''}`}
+         style={{background:'var(--bg-2)', border:`1px solid ${isActiveSegment ? 'color-mix(in oklch, var(--accent) 40%, var(--line))' : 'var(--line)'}`}}>
       {block.speaker && (
         <div className="absolute left-0 top-3 bottom-3 w-[2px] rounded-r" style={{background: color, opacity:.6}}/>
       )}
@@ -253,14 +516,44 @@ function SpeakerBlock({ block, onChange, readOnly }: { block: Segment, onChange:
           ) : (
             <Icon name="clock" size={12} className="text-white/40"/>
           )}
-          <span className="text-[12.5px] font-semibold" style={{color: block.speaker ? color : 'var(--text-dim)'}}>
-            {block.speaker || "Segment"}
-          </span>
-          <span className="text-[10.5px] mono flex items-center gap-1" style={{color:'var(--text-mut)'}}>
+
+          {/* Speaker name — click to rename */}
+          {renamingMode ? (
+            <input
+              ref={renameRef}
+              value={renameValue}
+              onChange={e => setRenameValue(e.target.value)}
+              onBlur={submitRename}
+              onKeyDown={e => { if (e.key === 'Enter') submitRename(); if (e.key === 'Escape') setRenamingMode(false); }}
+              className="text-[12.5px] font-semibold bg-transparent outline-none border-b"
+              style={{color, borderColor: color, width: Math.max(60, renameValue.length * 8) + 'px'}}
+            />
+          ) : (
+            <span
+              className={`text-[12.5px] font-semibold ${block.speaker && !readOnly ? 'cursor-pointer hover:underline' : ''}`}
+              style={{color: block.speaker ? color : 'var(--text-dim)'}}
+              onClick={() => { if (block.speaker && !readOnly) { setRenameValue(block.speaker); setRenamingMode(true); } }}
+              title={block.speaker ? 'Click to rename speaker' : undefined}
+            >
+              {block.speaker || "Segment"}
+            </span>
+          )}
+
+          {/* Timestamp — click to seek */}
+          <button
+            onClick={() => onSeek(block.start)}
+            className="text-[10.5px] mono flex items-center gap-1 hover:text-[var(--accent)] transition"
+            style={{color:'var(--text-mut)'}}
+            title="Click to play from here"
+          >
             <Icon name="clock" size={10}/>{timeStr}
-          </span>
+          </button>
+
+          {isActiveSegment && isPlaying && (
+            <span className="eq ml-1"><span/><span/><span/><span/></span>
+          )}
         </div>
-        {!readOnly && (
+        {!readOnly && !renamingMode && (
           <button
             onClick={() => setEditing(e => !e)}
             className={`w-6 h-6 rounded-md flex items-center justify-center transition hover:bg-[var(--bg-3)] ${editing ? 'opacity-100 bg-[var(--bg-3)]' : 'opacity-0 group-hover:opacity-100'}`}
@@ -275,10 +568,10 @@ function SpeakerBlock({ block, onChange, readOnly }: { block: Segment, onChange:
         <textarea
           ref={taRef}
           value={block.text}
-          onChange={(e) => { 
-            onChange(e.target.value); 
-            e.target.style.height='auto'; 
-            e.target.style.height=e.target.scrollHeight+'px'; 
+          onChange={(e) => {
+            onChange(e.target.value);
+            e.target.style.height='auto';
+            e.target.style.height=e.target.scrollHeight+'px';
           }}
           onBlur={() => setEditing(false)}
           className="w-full bg-transparent text-[13.5px] leading-[1.65] resize-none outline-none"
@@ -288,9 +581,9 @@ function SpeakerBlock({ block, onChange, readOnly }: { block: Segment, onChange:
         <p
           onClick={() => { if (!readOnly) setEditing(true); }}
           className={`text-[13.5px] leading-[1.65] ${readOnly ? '' : 'cursor-text'}`}
-          style={{color:'var(--text)', textWrap:'pretty'}}
+          style={{color:'var(--text)', textWrap:'pretty'} as React.CSSProperties}
         >
-          {block.text}
+          {highlightText(block.text, searchQuery)}
         </p>
       )}
     </div>

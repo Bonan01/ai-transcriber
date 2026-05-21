@@ -32,6 +32,9 @@
   :root.accent-blue    { --accent: #3b82f6; --accent-2: #1d4ed8; }
   :root.accent-emerald { --accent: #10b981; --accent-2: #047857; }
   :root.accent-purple  { --accent: #8b5cf6; --accent-2: #6d28d9; }
+  :root.accent-rose    { --accent: #f43f5e; --accent-2: #be123c; }
+  :root.accent-amber   { --accent: #f59e0b; --accent-2: #b45309; }
+  :root.accent-cyan    { --accent: #06b6d4; --accent-2: #0e7490; }
 }
 
 html, body {
@@ -57,6 +60,9 @@ body::before {
   mix-blend-mode: overlay;
 }
 :root.theme-light body::before { opacity: .25; }
+
+/* useSettings cleanup — remove old accent classes */
+/* Removed unlayered :root rule to prevent overriding @layer base */
 
 /* Soft accent glow blob — far top-right of viewport */
 body::after {
@@ -250,3 +256,25 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
     radial-gradient(1200px 600px at 80% -10%, color-mix(in oklch, var(--accent) 5%, transparent), transparent 60%),
     var(--bg-1);
 }
+
+/* Search highlight */
+.search-highlight {
+  background: color-mix(in oklch, var(--accent) 35%, transparent);
+  color: var(--text);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* Active speaker block during audio playback */
+.sp-block-active {
+  background: color-mix(in oklch, var(--accent) 6%, var(--bg-2)) !important;
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 30%, transparent), 0 4px 16px -6px color-mix(in oklch, var(--accent) 25%, transparent);
+}
+
+/* Audio player scrubber track hover */
+.audio-scrubber:hover .audio-thumb { opacity: 1; }
+.audio-thumb { opacity: 0; transition: opacity .15s ease; }
+
+/* Toggle switch */
+.toggle-track { transition: background .2s ease, border-color .2s ease; }
+.toggle-thumb { transition: transform .2s cubic-bezier(.2,.8,.2,1); }

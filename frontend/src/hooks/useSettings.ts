@@ -3,11 +3,15 @@ import { useState, useEffect } from "react";
 import { AppSettings, ThemeMode, AccentColor } from "@/lib/types";
 
 const STORAGE_KEY = "ai_transcriber_settings";
-const SESSION_HF_KEY = "ai_transcriber_hf_token"; // Fix #7: sessionStorage for secrets
+const SESSION_HF_KEY = "ai_transcriber_hf_token"; // sessionStorage only — never localStorage
+
+const VALID_ACCENTS: AccentColor[] = ["blue", "emerald", "purple", "rose", "amber", "cyan"];
+const VALID_THEMES: ThemeMode[] = ["dark", "light", "system"];
 
 // --- Type guards ---
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isNum = (v: unknown): v is number => typeof v === "number" && isFinite(v);
+const isBool = (v: unknown): v is boolean => typeof v === "boolean";
 
 function loadSettings(): Partial<AppSettings> {
   try {
@@ -15,7 +19,7 @@ function loadSettings(): Partial<AppSettings> {
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return {};
-    return parsed as Partial<AppSettings>; // Fix #12: validated below per-field
+    return parsed as Partial<AppSettings>;
   } catch {
     return {};
   }
@@ -26,29 +30,38 @@ function loadHfToken(): string {
   catch { return ""; }
 }
 
+/** Resolve "system" theme to actual dark/light based on OS preference */
+function resolveTheme(theme: ThemeMode): "dark" | "light" {
+  if (theme === "system") {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  return theme;
+}
+
 export function useSettings() {
   const saved = loadSettings();
 
-  // Fix #12: validate every field from localStorage before using it
-  const [modelSize,    setModelSize]    = useState<string>(     isStr(saved.modelSize)    ? saved.modelSize    : "base");
-  const [language,     setLanguage]     = useState<string>(     isStr(saved.language)     ? saved.language     : "auto");
-  const [temperature,  setTemperature]  = useState<number>(     isNum(saved.temperature)  ? saved.temperature  : 0.0);
-  const [device,       setDevice]       = useState<string>(     isStr(saved.device)       ? saved.device       : "auto");
-  const [computeType,  setComputeType]  = useState<string>(     isStr(saved.computeType)  ? saved.computeType  : "auto");
-  const [numWorkers,   setNumWorkers]   = useState<number>(     isNum(saved.numWorkers)   ? saved.numWorkers   : 1);
-  const [theme,        setTheme]        = useState<ThemeMode>(  saved.theme === "light" || saved.theme === "dark" ? saved.theme : "dark");
-  const [accent,       setAccent]       = useState<AccentColor>(["blue","emerald","purple"].includes(saved.accent as string) ? saved.accent as AccentColor : "blue");
+  const [modelSize,     setModelSize]     = useState<string>(   isStr(saved.modelSize)    ? saved.modelSize    : "base");
+  const [language,      setLanguage]      = useState<string>(   isStr(saved.language)     ? saved.language     : "auto");
+  const [temperature,   setTemperature]   = useState<number>(   isNum(saved.temperature)  ? saved.temperature  : 0.0);
+  const [device,        setDevice]        = useState<string>(   isStr(saved.device)       ? saved.device       : "auto");
+  const [computeType,   setComputeType]   = useState<string>(   isStr(saved.computeType)  ? saved.computeType  : "auto");
+  const [numWorkers,    setNumWorkers]     = useState<number>(   isNum(saved.numWorkers)   ? saved.numWorkers   : 1);
+  const [theme,         setTheme]         = useState<ThemeMode>(VALID_THEMES.includes(saved.theme as ThemeMode) ? saved.theme as ThemeMode : "dark");
+  const [accent,        setAccent]        = useState<AccentColor>(VALID_ACCENTS.includes(saved.accent as AccentColor) ? saved.accent as AccentColor : "blue");
+  const [vadFilter,     setVadFilter]     = useState<boolean>(  isBool(saved.vadFilter)   ? saved.vadFilter    : true);
+  const [vadThreshold,  setVadThreshold]  = useState<number>(   isNum(saved.vadThreshold) ? saved.vadThreshold : 0.5);
 
-  // Fix #7: HF token lives only in sessionStorage
+  // HF token lives only in sessionStorage (not persisted between browser sessions)
   const [hfToken, setHfToken] = useState<string>(loadHfToken);
 
-  // Persist settings (no hfToken here)
+  // Persist settings (excluding hfToken)
   useEffect(() => {
-    const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent };
+    const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
-  }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent]);
+  }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold]);
 
-  // Persist token in sessionStorage
+  // Persist HF token in sessionStorage only
   useEffect(() => {
     try { sessionStorage.setItem(SESSION_HF_KEY, hfToken); } catch { /* ignore */ }
   }, [hfToken]);
@@ -56,9 +69,29 @@ export function useSettings() {
   // Apply theme/accent to <html>
   useEffect(() => {
     const root = document.documentElement;
-    root.className = theme === "light" ? "theme-light" : "";
+    const resolved = resolveTheme(theme);
+
+    // Remove all theme/accent classes
+    root.classList.remove("theme-light", "theme-dark", "light", "dark", ...VALID_ACCENTS.map(a => `accent-${a}`));
+
+    if (resolved === "light") {
+      root.classList.add("theme-light", "light");
+    } else {
+      root.classList.add("theme-dark", "dark");
+    }
     root.classList.add(`accent-${accent}`);
-    return () => root.classList.remove("accent-blue", "accent-emerald", "accent-purple");
+
+    // For "system" theme: listen for OS changes
+    if (theme === "system") {
+      const mq = window.matchMedia("(prefers-color-scheme: light)");
+      const handler = (e: MediaQueryListEvent) => {
+        root.classList.remove("theme-light", "theme-dark", "light", "dark");
+        if (e.matches) root.classList.add("theme-light", "light");
+        else root.classList.add("theme-dark", "dark");
+      };
+      mq.addEventListener("change", handler);
+      return () => mq.removeEventListener("change", handler);
+    }
   }, [theme, accent]);
 
   return {
@@ -71,5 +104,7 @@ export function useSettings() {
     theme, setTheme,
     accent, setAccent,
     hfToken, setHfToken,
+    vadFilter, setVadFilter,
+    vadThreshold, setVadThreshold,
   };
 }

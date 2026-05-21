@@ -14,19 +14,29 @@ interface FileCardProps {
 
 function FileCard({ file, active, onSelect, onRemove }: FileCardProps) {
   const statusMap = {
-    queued:        { label: 'Queued',       color: 'var(--text-mut)' },
-    transcribing:  { label: 'Transcribing', color: 'var(--accent)'   },
-    loading_model: { label: 'Loading model',color: 'var(--accent)'   },
-    diarizing:     { label: 'Diarizing',    color: 'var(--accent)'   },
-    done:          { label: 'Done',         color: '#10b981'         },
-    error:         { label: 'Error',        color: 'var(--danger)'   },
-    idle:          { label: 'Queued',       color: 'var(--text-mut)' },
+    queued:        { label: 'Queued',        color: 'var(--text-mut)' },
+    transcribing:  { label: 'Transcribing',  color: 'var(--accent)'   },
+    loading_model: { label: 'Loading model', color: 'var(--accent)'   },
+    diarizing:     { label: 'Diarizing',     color: 'var(--accent)'   },
+    done:          { label: 'Done',          color: '#10b981'         },
+    error:         { label: 'Error',         color: 'var(--danger)'   },
+    idle:          { label: 'Waiting',       color: 'var(--text-mut)' },
   };
   const s = statusMap[file.status] || statusMap.queued;
   const isWorking = isActiveStatus(file.status);
-  
+
+  // Compute real progress % from segment timestamps vs duration
+  const progressPct: number | null = (() => {
+    if (!isWorking || !file.duration || file.duration <= 0) return null;
+    if (file.segments.length === 0) return null;
+    const lastEnd = file.segments[file.segments.length - 1].end;
+    return Math.min(99, Math.round((lastEnd / file.duration) * 100));
+  })();
+
   // Format file size
   const sizeMB = (file.file.size / (1024 * 1024)).toFixed(1) + " MB";
+  // Show duration if available
+  const durationStr = file.duration ? formatTime(file.duration) : null;
 
   return (
     <li
@@ -52,11 +62,13 @@ function FileCard({ file, active, onSelect, onRemove }: FileCardProps) {
         <div className="min-w-0 flex-1">
           <div className="text-[12.5px] font-medium truncate" title={file.file.name}>{file.file.name}</div>
           <div className="flex items-center gap-2 mt-0.5 text-[10.5px] mono" style={{color:'var(--text-mut)'}}>
-            <span>{sizeMB}</span>
+            {file.file.size > 0 && <span>{sizeMB}</span>}
+            {durationStr && <><span className="opacity-50">·</span><span>{durationStr}</span></>}
             <span className="opacity-50">·</span>
             <span style={{color: s.color, display:'inline-flex', alignItems:'center', gap:4}}>
               {isWorking && <span className="w-1 h-1 rounded-full live-dot" style={{background:'var(--accent)'}}/>}
               {s.label}
+              {progressPct !== null && <span className="opacity-80">({progressPct}%)</span>}
             </span>
           </div>
         </div>
@@ -71,9 +83,18 @@ function FileCard({ file, active, onSelect, onRemove }: FileCardProps) {
       </div>
       {isWorking && (
         <div className="mt-2 h-[3px] rounded-full overflow-hidden" style={{background:'var(--bg-3)'}}>
-          <div className="h-full rounded-full relative stripes" style={{width: '100%', background:'var(--accent)'}}>
-            <div className="absolute inset-0 shimmer"></div>
-          </div>
+          {progressPct !== null ? (
+            // Real progress bar
+            <div
+              className="h-full rounded-full transition-all duration-300"
+              style={{width: `${progressPct}%`, background:'var(--accent)'}}
+            />
+          ) : (
+            // Indeterminate shimmer
+            <div className="h-full rounded-full relative stripes" style={{width: '100%', background:'var(--accent)'}}>
+              <div className="absolute inset-0 shimmer"></div>
+            </div>
+          )}
         </div>
       )}
       {file.status === 'error' && (
@@ -121,10 +142,10 @@ export function QueuePanel({
     }
   }, [onAdd]);
 
-  const activeCount = files.filter(f => f.status === 'idle' || f.status === 'error' || f.status === 'queued').length;
-  const doneCount = files.filter(f => f.status === 'done').length;
+  const activeCount     = files.filter(f => f.status === 'idle' || f.status === 'error' || f.status === 'queued').length;
+  const doneCount       = files.filter(f => f.status === 'done').length;
   const transcribingCount = files.filter(f => isActiveStatus(f.status)).length;
-  const waitingCount = files.filter(f => f.status === 'idle' || f.status === 'queued' || f.status === 'error').length;
+  const waitingCount    = files.filter(f => f.status === 'idle' || f.status === 'queued' || f.status === 'error').length;
 
   return (
     <aside className="flex flex-col min-h-0 border-r relative z-10 w-[360px]" style={{borderColor:'var(--line)', background:'var(--bg-1)'}}>
@@ -200,11 +221,12 @@ export function QueuePanel({
       </div>
 
       {/* List */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 custom-scrollbar">
         {files.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6" style={{color:'var(--text-mut)'}}>
             <div className="text-[12px]">No files in queue</div>
             <div className="text-[11px] mt-1">Drop a file above to begin</div>
+            <div className="text-[10.5px] mono mt-3 opacity-60">Press <span className="kbd">↵</span> to start</div>
           </div>
         ) : (
           <ul className="flex flex-col gap-1">

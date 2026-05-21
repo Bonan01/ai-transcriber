@@ -19,7 +19,7 @@ export default function RootLayout({
   // but for now we default to dark and blue accent. The actual settings
   // sync will happen via a client component or useSettings hook in page.tsx
   return (
-    <html lang="en" className="dark accent-blue theme-dark">
+    <html lang="en" suppressHydrationWarning>
       <body className={`${inter.variable} ${jbMono.variable} min-h-screen flex flex-col font-sans`}>
         {children}
       </body>
