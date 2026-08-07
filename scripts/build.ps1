@@ -6,7 +6,6 @@
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $VenvPython  = Join-Path $ProjectRoot "backend\venv\Scripts\python.exe"
-$VenvPip     = Join-Path $ProjectRoot "backend\venv\Scripts\pip.exe"
 $SpecFile    = Join-Path $ProjectRoot "AiTranscriber.spec"
 $MakeIco     = Join-Path $ProjectRoot "scripts\make_ico.py"
 $DistDir     = Join-Path $ProjectRoot "dist\AiTranscriber"
@@ -25,25 +24,43 @@ if (-not (Test-Path $VenvPython)) {
     Write-Host "Create it first:" -ForegroundColor Yellow
     Write-Host "  cd '$ProjectRoot\backend'" -ForegroundColor Yellow
     Write-Host "  python -m venv venv" -ForegroundColor Yellow
-    Write-Host "  venv\Scripts\pip install -r requirements.txt" -ForegroundColor Yellow
+    Write-Host "  venv\Scripts\python -m pip install -r ..\requirements.txt" -ForegroundColor Yellow
     exit 1
 }
 
-Write-Host "[1/5] Virtual environment found." -ForegroundColor Green
-
-# - 2. Install / upgrade PyInstaller in venv -
-Write-Host "[2/5] Installing / upgrading PyInstaller..." -ForegroundColor Yellow
-$pipJob = Start-Process -FilePath $VenvPip `
-    -ArgumentList "install --upgrade pyinstaller" `
-    -NoNewWindow -PassThru -Wait
-if ($pipJob.ExitCode -ne 0) {
-    Write-Host "[ERROR] Failed to install PyInstaller." -ForegroundColor Red
+# A copied/stale venv can contain python.exe while pointing to a removed base Python.
+$VenvWorks = $true
+try {
+    & $VenvPython -c "import sys; assert sys.version_info >= (3, 10)" *> $null
+    if ($LASTEXITCODE -ne 0) { $VenvWorks = $false }
+} catch {
+    $VenvWorks = $false
+}
+if (-not $VenvWorks) {
+    Write-Host "[ERROR] The virtual environment is broken or its base Python was removed." -ForegroundColor Red
+    Write-Host "        Recreate backend\venv with a current Windows Python 3.10+." -ForegroundColor Yellow
     exit 1
 }
-Write-Host "       PyInstaller ready." -ForegroundColor Green
+
+Write-Host "[1/4] Virtual environment found." -ForegroundColor Green
+
+# - 2. Verify the pinned build dependency instead of mutating the venv -
+$PyInstallerReady = $true
+try {
+    & $VenvPython -c "import PyInstaller" *> $null
+    if ($LASTEXITCODE -ne 0) { $PyInstallerReady = $false }
+} catch {
+    $PyInstallerReady = $false
+}
+if (-not $PyInstallerReady) {
+    Write-Host "[ERROR] PyInstaller is not installed in backend\venv." -ForegroundColor Red
+    Write-Host "        Run: backend\venv\Scripts\python -m pip install -r requirements-build.txt" -ForegroundColor Yellow
+    exit 1
+}
+Write-Host "[2/4] PyInstaller ready." -ForegroundColor Green
 
 # - 3. Convert icon PNG -> ICO -
-Write-Host "[3/5] Converting icon.png -> icon.ico..." -ForegroundColor Yellow
+Write-Host "[3/4] Converting icon.png -> icon.ico..." -ForegroundColor Yellow
 $icoJob = Start-Process -FilePath $VenvPython `
     -ArgumentList "`"$MakeIco`"" `
     -NoNewWindow -PassThru -Wait
@@ -62,13 +79,14 @@ if (-not (Test-Path $FrontendOut)) {
     Write-Host "            cd '$ProjectRoot\frontend'" -ForegroundColor Yellow
     Write-Host "            npm run build" -ForegroundColor Yellow
     Write-Host ""
-    Write-Host "          Continuing without frontend - the exe will not show UI." -ForegroundColor Yellow
+    Write-Host "          Build aborted because the executable would not have a UI." -ForegroundColor Red
     Write-Host ""
+    exit 1
 }
 
 # - 5. Run PyInstaller -
 $PyInstaller = Join-Path $ProjectRoot "backend\venv\Scripts\pyinstaller.exe"
-Write-Host "[4/5] Running PyInstaller (this may take a few minutes)..." -ForegroundColor Yellow
+Write-Host "[4/4] Running PyInstaller (this may take a few minutes)..." -ForegroundColor Yellow
 Write-Host "      Spec: $SpecFile" -ForegroundColor DarkGray
 Write-Host ""
 
@@ -101,7 +119,7 @@ if (Test-Path $OldExe) {
 
 # - 7. Copy models folder symlink hint -
 Write-Host ""
-Write-Host "[5/5] Build complete!" -ForegroundColor Green
+Write-Host "Build complete!" -ForegroundColor Green
 Write-Host ""
 Write-Host "  Output folder: $DistDir" -ForegroundColor Cyan
 Write-Host "  Executable:    $NewExePath" -ForegroundColor Cyan
@@ -118,7 +136,7 @@ if ($CreateShortcut -eq 'y' -or $CreateShortcut -eq 'Y') {
     $DesktopPath = [Environment]::GetFolderPath("Desktop")
     $ShortcutPath = Join-Path $DesktopPath "AI Transcriber.lnk"
     $ExePath = $NewExePath
-    $IconPath = Join-Path $DistDir "assets\icon.ico"
+    $IconPath = Join-Path $DistDir "_internal\assets\icon.ico"
 
     $Shell = New-Object -ComObject WScript.Shell
     $Shortcut = $Shell.CreateShortcut($ShortcutPath)
@@ -133,5 +151,5 @@ if ($CreateShortcut -eq 'y' -or $CreateShortcut -eq 'Y') {
 
 Write-Host ""
 Write-Host "  Done. Run the app:" -ForegroundColor Cyan
-Write-Host "    $DistDir\AiTranscriber.exe" -ForegroundColor White
+Write-Host "    $NewExePath" -ForegroundColor White
 Write-Host ""

@@ -53,7 +53,8 @@ AI Transcriber is a desktop application for offline audio transcription. It comb
 | `version.py` | Application version (reads from `pyproject.toml`) |
 | `routers/transcription.py` | File upload, transcription queue, WebSocket progress, multiprocessing worker |
 | `routers/models.py` | List / download / delete Whisper models |
-| `routers/system.py` | Version endpoint, CUDA detection, CUDA toolkit installer |
+| `routers/system.py` | Version and runtime capability detection; source-only CUDA dependency installer |
+| `routers/history.py` | Atomic file-backed persistence for completed transcripts and edits |
 
 ### Frontend — `frontend/`
 
@@ -82,14 +83,16 @@ Built with **Next.js** (App Router) and exported as static HTML (`next build` �
 3. Backend saves file to temp dir, enqueues task
 4. process_queue() picks up task, spawns multiprocessing.Process
 5. Worker loads faster-whisper model, runs transcription
-6. Progress sent via mp.Queue → async loop → WebSocket → Frontend
+6. Progress sent via mp.Queue → async loop → typed WebSocket events → Frontend
 7. On completion: result sent via WebSocket, OS notification via plyer
-8. Temp files cleaned up
+8. Finished transcript and subsequent edits are persisted to local app data
+9. Worker queues and temp files are cleaned up deterministically
 ```
 
 ## Deployment
 
 The app is packaged with **PyInstaller** in `onedir` mode:
 - `dist/AiTranscriber/` contains the executable + all dependencies
-- `models/` folder is created at runtime next to the exe
+- `models/` is created next to the exe when writable, with a LocalAppData fallback
+- transcript history is stored atomically under `%LOCALAPPDATA%/AiTranscriber/`
 - Frontend static files are bundled inside `_internal/frontend/out/`

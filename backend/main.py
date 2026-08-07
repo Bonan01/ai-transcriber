@@ -1,8 +1,8 @@
 import os
 import asyncio
 import logging
-import multiprocessing as mp
-from contextlib import asynccontextmanager
+import shutil
+from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -17,17 +17,22 @@ from urllib.parse import urlparse
 # the worker function before backend.routers.transcription is imported.
 
 from backend.config import APP_DATA_DIR
-from backend.routers import system, models, transcription
+from backend.routers import system, models, transcription, history
 
 # Add pip site-packages to PATH to ensure CTranslate2 can find cublas DLLs if installed via pip
 import site
-for p in site.getsitepackages():
+_dll_directory_handles = []
+for p in [*site.getsitepackages(), APP_DATA_DIR]:
     cublas_bin = os.path.join(p, "nvidia", "cublas", "bin")
     cudnn_bin = os.path.join(p, "nvidia", "cudnn", "bin")
     if os.path.exists(cublas_bin):
         os.environ["PATH"] = cublas_bin + os.pathsep + os.environ.get("PATH", "")
+        if hasattr(os, "add_dll_directory"):
+            _dll_directory_handles.append(os.add_dll_directory(cublas_bin))
     if os.path.exists(cudnn_bin):
         os.environ["PATH"] = cudnn_bin + os.pathsep + os.environ.get("PATH", "")
+        if hasattr(os, "add_dll_directory"):
+            _dll_directory_handles.append(os.add_dll_directory(cudnn_bin))
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -35,13 +40,19 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Start transcription queue worker
+    transcription.reset_runtime_queue()
     worker_task = asyncio.create_task(transcription.process_queue())
     yield
     # Cleanup on exit
     worker_task.cancel()
-    for p in transcription.active_processes.values():
+    with suppress(asyncio.CancelledError):
+        await worker_task
+    for p in list(transcription.active_processes.values()):
         if p.is_alive():
             p.terminate()
+        p.join(timeout=2.0)
+    for task in list(transcription.pending_tasks.values()):
+        shutil.rmtree(task.get("temp_dir", ""), ignore_errors=True)
 
 app = FastAPI(title="AI Transcriber API", lifespan=lifespan)
 
@@ -57,6 +68,7 @@ app.add_middleware(
 app.include_router(system.router)
 app.include_router(models.router)
 app.include_router(transcription.router)
+app.include_router(history.router)
 
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):

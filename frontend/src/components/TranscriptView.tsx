@@ -24,13 +24,15 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
   const [exportOpen, setExportOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioUrl] = useState<string | null>(() =>
+    file?.file && file.file.size > 0 ? URL.createObjectURL(file.file) : null
+  );
   const [audioPlaying, setAudioPlaying] = useState(false);
-  const [audioTime, setAudioTime] = useState(0);
+  const [audioTime, setAudioTime] = useState(() => file ? playbackCache.get(file.localId) ?? 0 : 0);
   const [audioDuration, setAudioDuration] = useState(0);
   const [audioVolume, setAudioVolume] = useState(1);
   const [audioMuted, setAudioMuted] = useState(false);
-  const [showPlayer, setShowPlayer] = useState(false);
+  const showPlayer = audioUrl !== null;
   const exportRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -47,7 +49,20 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
   // Focus search on toggle
   useEffect(() => {
     if (showSearch) setTimeout(() => searchRef.current?.focus(), 50);
-    else setSearchQuery("");
+  }, [showSearch]);
+
+  useEffect(() => {
+    return () => { if (audioUrl) URL.revokeObjectURL(audioUrl); };
+  }, [audioUrl]);
+
+  const closeSearch = useCallback(() => {
+    setShowSearch(false);
+    setSearchQuery("");
+  }, []);
+
+  const toggleSearch = useCallback(() => {
+    if (showSearch) setSearchQuery("");
+    setShowSearch(!showSearch);
   }, [showSearch]);
 
   // Keyboard shortcut: Ctrl+F for search
@@ -55,43 +70,25 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'f' && file) {
         e.preventDefault();
-        setShowSearch(s => !s);
+        toggleSearch();
       }
-      if (e.key === 'Escape' && showSearch) setShowSearch(false);
+      if (e.key === 'Escape' && showSearch) closeSearch();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [file, showSearch]);
-
-  // Create audio URL when file changes
-  useEffect(() => {
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
-    if (file?.file && file.file.size > 0) {
-      const url = URL.createObjectURL(file.file);
-      setAudioUrl(url);
-      setShowPlayer(true);
-    } else {
-      setAudioUrl(null);
-      setShowPlayer(false);
-    }
-    const cachedTime = file ? playbackCache.get(file.localId) ?? 0 : 0;
-    setAudioTime(cachedTime);
-    setAudioPlaying(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file?.localId]);
+  }, [file, showSearch, toggleSearch, closeSearch]);
 
   const seekTo = useCallback((time: number) => {
     if (audioRef.current) {
       audioRef.current.currentTime = time;
-      audioRef.current.play();
-      setAudioPlaying(true);
+      audioRef.current.play().then(() => setAudioPlaying(true)).catch(() => setAudioPlaying(false));
     }
   }, []);
 
   const togglePlay = useCallback(() => {
     if (!audioRef.current) return;
     if (!audioRef.current.paused) { audioRef.current.pause(); setAudioPlaying(false); }
-    else { audioRef.current.play(); setAudioPlaying(true); }
+    else { audioRef.current.play().then(() => setAudioPlaying(true)).catch(() => setAudioPlaying(false)); }
   }, []);
 
   // Player keyboard shortcuts
@@ -131,8 +128,8 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
                style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text-dim)', boxShadow:'inset 0 1px 0 var(--line-2)'}}>
             <Icon name="file-doc" size={26}/>
           </div>
-          <div className="text-[14px] font-medium" style={{color:'var(--text-dim)'}}>No file selected</div>
-          <div className="text-[12px] mt-1">Select a file from the queue to view its transcription</div>
+          <div className="text-[15px] font-medium" style={{color:'var(--text-dim)'}}>No file selected</div>
+          <div className="text-[13px] mt-1">Select a file from the queue to view its transcription</div>
         </div>
       </div>
     );
@@ -168,7 +165,8 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
     }
 
     if (window.pywebview?.api) {
-      await window.pywebview.api.save_file(content, `${file.file.name}.${fmt}`);
+      const baseName = file.file.name.replace(/\.[^.]+$/, '');
+      await window.pywebview.api.save_file(content, `${baseName}.${fmt}`);
       return;
     }
     const blob = new Blob([content], { type: fmt === 'json' ? 'application/json' : 'text/plain' });
@@ -237,14 +235,14 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
       {/* Header */}
       <div className="px-8 pt-7 pb-4 flex items-start justify-between gap-6 border-b relative shrink-0" style={{borderColor:'var(--line)'}}>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 mb-1 text-[11px] mono uppercase tracking-wider" style={{color:'var(--text-mut)'}}>
+          <div className="flex items-center gap-2 mb-1 text-[12px] mono uppercase tracking-wider" style={{color:'var(--text-mut)'}}>
             <Icon name="file-doc" size={12}/>
             <span>Transcription</span>
             <span className="opacity-40">/</span>
             <span style={{color:'var(--text-dim)'}}>{isActive ? file.message : 'ready to edit'}</span>
           </div>
           <h1 className="text-[22px] font-semibold tracking-tight truncate" title={file.file.name}>{file.file.name}</h1>
-          <div className="flex items-center gap-2 mt-2 text-[11.5px] mono flex-wrap" style={{color:'var(--text-dim)'}}>
+          <div className="flex items-center gap-2 mt-2 text-[12.5px] mono flex-wrap" style={{color:'var(--text-dim)'}}>
             <span className="pill" style={{background:'var(--bg-3)', color:'var(--text-dim)'}}>
               <Icon name="clock" size={10}/> {durationStr}
             </span>
@@ -273,7 +271,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
         <div className="flex items-center gap-2 shrink-0">
           {/* Search toggle */}
           <button
-            onClick={() => setShowSearch(s => !s)}
+            onClick={toggleSearch}
             className="w-9 h-9 rounded-lg flex items-center justify-center transition hover:bg-[var(--bg-3)]"
             style={{
               border: '1px solid var(--line)',
@@ -290,7 +288,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
             <div ref={exportRef} className="relative">
               <button
                 onClick={() => setExportOpen(o => !o)}
-                className="h-9 px-3.5 rounded-lg text-[12.5px] font-medium flex items-center gap-2 transition hover:bg-[var(--bg-3)]"
+                className="h-9 px-3.5 rounded-lg text-[13.5px] font-medium flex items-center gap-2 transition hover:bg-[var(--bg-3)]"
                 style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}
               >
                 <Icon name="download" size={13}/>
@@ -307,18 +305,18 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
                     { fmt: 'json' as const, label: 'JSON data',    ext: '.json', kbd:'J' },
                   ].map(o => (
                     <button key={o.fmt} onClick={() => doExport(o.fmt)}
-                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-left text-[12.5px] hover:bg-[var(--bg-3)] transition">
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-left text-[13.5px] hover:bg-[var(--bg-3)] transition">
                       <span className="flex items-center gap-2.5">
                         <Icon name="file-doc" size={13} className="opacity-60"/>
                         <span className="font-medium">{o.label}</span>
-                        <span className="mono text-[10.5px]" style={{color:'var(--text-mut)'}}>{o.ext}</span>
+                        <span className="mono text-[11.5px]" style={{color:'var(--text-mut)'}}>{o.ext}</span>
                       </span>
                       <span className="kbd">{o.kbd}</span>
                     </button>
                   ))}
                   <div className="sec-divider my-1"/>
                   <button onClick={copyToClipboard}
-                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[12px] hover:bg-[var(--bg-3)] transition"
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[13px] hover:bg-[var(--bg-3)] transition"
                     style={{color:'var(--text-mut)'}}>
                     <Icon name="copy" size={12}/>
                     <span>Copy to clipboard</span>
@@ -340,15 +338,15 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
             placeholder="Search in transcript..."
-            className="flex-1 bg-transparent text-[13px] outline-none"
+            className="flex-1 bg-transparent text-[14px] outline-none"
             style={{color:'var(--text)'}}
           />
           {searchQuery && (
-            <span className="text-[11px] mono" style={{color:'var(--text-mut)'}}>
+            <span className="text-[12px] mono" style={{color:'var(--text-mut)'}}>
               {matchIndices.size} match{matchIndices.size !== 1 ? 'es' : ''}
             </span>
           )}
-          <button onClick={() => setShowSearch(false)} style={{color:'var(--text-mut)'}} className="hover:text-[var(--text)] transition">
+          <button onClick={closeSearch} style={{color:'var(--text-mut)'}} className="hover:text-[var(--text)] transition">
             <Icon name="x" size={13}/>
           </button>
         </div>
@@ -371,7 +369,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
             style={{color:'var(--accent)', border:'1px solid color-mix(in oklch, var(--accent) 30%, transparent)'}}>
             <Icon name={audioPlaying ? 'pause' : 'play'} size={12}/>
           </button>
-          <span className="text-[10.5px] mono shrink-0" style={{color:'var(--text-mut)'}}>{formatTime(audioTime)}</span>
+          <span className="text-[12px] mono shrink-0" style={{color:'var(--text-mut)'}}>{formatTime(audioTime)}</span>
           <div className="flex-1 relative h-1 rounded-full cursor-pointer" style={{background:'var(--bg-3)'}}
             onClick={e => {
               const rect = e.currentTarget.getBoundingClientRect();
@@ -380,7 +378,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
             }}>
             <div className="h-full rounded-full transition-all" style={{width: audioDuration ? `${(audioTime/audioDuration)*100}%` : '0%', background:'var(--accent)'}}/>
           </div>
-          <span className="text-[10.5px] mono shrink-0" style={{color:'var(--text-mut)'}}>{formatTime(audioDuration)}</span>
+          <span className="text-[12px] mono shrink-0" style={{color:'var(--text-mut)'}}>{formatTime(audioDuration)}</span>
           <button onClick={() => { if(audioRef.current) { audioRef.current.muted = !audioRef.current.muted; }}}
             className="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--bg-3)] transition"
             style={{color:'var(--text-mut)'}}>
@@ -412,7 +410,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
                   </div>
                 );
               })}
-              <div className="text-center text-[11px] mono mt-4 mb-2" style={{color:'var(--text-mut)'}}>
+              <div className="text-center text-[12px] mono mt-4 mb-2" style={{color:'var(--text-mut)'}}>
                 — end of transcript —
               </div>
             </>
@@ -530,7 +528,7 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, sear
             />
           ) : (
             <span
-              className={`text-[12.5px] font-semibold ${block.speaker && !readOnly ? 'cursor-pointer hover:underline' : ''}`}
+              className={`text-[13.5px] font-semibold ${block.speaker && !readOnly ? 'cursor-pointer hover:underline' : ''}`}
               style={{color: block.speaker ? color : 'var(--text-dim)'}}
               onClick={() => { if (block.speaker && !readOnly) { setRenameValue(block.speaker); setRenamingMode(true); } }}
               title={block.speaker ? 'Click to rename speaker' : undefined}
@@ -542,7 +540,7 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, sear
           {/* Timestamp — click to seek */}
           <button
             onClick={() => onSeek(block.start)}
-            className="text-[10.5px] mono flex items-center gap-1 hover:text-[var(--accent)] transition"
+            className="text-[12px] mono flex items-center gap-1 hover:text-[var(--accent)] transition"
             style={{color:'var(--text-mut)'}}
             title="Click to play from here"
           >
@@ -574,13 +572,13 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, sear
             e.target.style.height=e.target.scrollHeight+'px';
           }}
           onBlur={() => setEditing(false)}
-          className="w-full bg-transparent text-[13.5px] leading-[1.65] resize-none outline-none"
+          className="w-full bg-transparent text-[15px] leading-[1.65] resize-none outline-none"
           style={{color:'var(--text)'}}
         />
       ) : (
         <p
           onClick={() => { if (!readOnly) setEditing(true); }}
-          className={`text-[13.5px] leading-[1.65] ${readOnly ? '' : 'cursor-text'}`}
+          className={`text-[15px] leading-[1.65] ${readOnly ? '' : 'cursor-text'}`}
           style={{color:'var(--text)', textWrap:'pretty'} as React.CSSProperties}
         >
           {highlightText(block.text, searchQuery)}

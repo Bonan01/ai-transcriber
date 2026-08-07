@@ -11,8 +11,21 @@ import { TranscriptView } from "@/components/TranscriptView";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { Icon } from "@/components/icons";
 
+function getClientId(): string {
+  const key = "ai_transcriber_client_id";
+  try {
+    const existing = sessionStorage.getItem(key);
+    if (existing) return existing;
+    const created = crypto.randomUUID();
+    sessionStorage.setItem(key, created);
+    return created;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
 export default function Home() {
-  const [clientId] = useState(() => crypto.randomUUID());
+  const [clientId] = useState(getClientId);
   const [showSettings, setShowSettings] = useState(false);
 
   const settings = useSettings();
@@ -32,8 +45,6 @@ export default function Home() {
       vadFilter: settings.vadFilter,
       vadThreshold: settings.vadThreshold,
     });
-
-  const activeCount = queue.filesQueue.filter(f => f.status === "idle" || f.status === "error" || f.status === "queued").length;
 
   // ─── Global keyboard shortcuts ────────────────────────────────────────
   useEffect(() => {
@@ -66,9 +77,7 @@ export default function Home() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue.isProcessingAny, queue.hasIdleFiles, showSettings]);
 
-  // Status info for footer
-  const engineStatus = queue.isProcessingAny ? "transcribing" : "engine online";
-  const queueStatus = queue.isQueuePaused ? "paused" : (queue.isProcessingAny ? "running" : "idle");
+  // Status info — removed footer; kept for potential future use
 
   return (
     <ErrorBoundary>
@@ -85,29 +94,28 @@ export default function Home() {
               <Icon name="logo" size={18} />
             </div>
             <div className="leading-tight">
-              <div className="text-[15px] font-semibold tracking-tight flex items-center gap-2">
+              <div className="text-[17px] font-semibold tracking-tight flex items-center gap-2">
                 AiTranscriber
-                <span className="pill" style={{background:'color-mix(in oklch, var(--accent) 14%, transparent)', color:'var(--accent)', border:'1px solid color-mix(in oklch, var(--accent) 28%, transparent)'}}>
-                  {queue.isProcessingAny && <span className="w-1 h-1 rounded-full live-dot" style={{background:'var(--accent)'}}/>}
-                  local
-                </span>
+                {queue.isProcessingAny && (
+                  <span className="w-2 h-2 rounded-full live-dot" style={{background:'var(--accent)'}}/>
+                )}
               </div>
-              <div className="text-[11px] mono mt-0.5" style={{color:'var(--text-mut)'}}>whisper-{settings.modelSize} · {settings.device === 'cuda' ? 'gpu' : 'cpu'}</div>
+              <div className="text-[13px] mono mt-0.5" style={{color:'var(--text-mut)'}}>whisper-{settings.modelSize} · {settings.device === 'auto' ? 'AUTO' : settings.device.toUpperCase()}</div>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             {/* Keyboard shortcut hint */}
-            <div className="hidden md:flex items-center gap-1 text-[10.5px] mono mr-2" style={{color:'var(--text-mut)'}}>
+            <div className="hidden md:flex items-center gap-1 text-[12px] mono mr-2" style={{color:'var(--text-mut)'}}>
               <span className="kbd">↵</span> start
               <span className="mx-1 opacity-30">·</span>
-              <span className="kbd">⌘,</span> settings
+              <span className="kbd">Ctrl+,</span> settings
             </div>
             <button
               onClick={() => setShowSettings(true)}
               className="gear-btn w-9 h-9 rounded-lg flex items-center justify-center transition hover:bg-[var(--bg-3)]"
               style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}
-              data-tip="Settings (⌘,)"
+              data-tip="Settings (Ctrl+,)"
             >
               <Icon name="settings" size={18} />
             </button>
@@ -134,6 +142,7 @@ export default function Home() {
 
           <main className="min-h-0 flex-1 flex flex-col main-sheen relative z-10 w-full">
             <TranscriptView
+              key={queue.selectedFile?.localId ?? 'no-file'}
               file={queue.selectedFile}
               onUpdateBlock={queue.updateSegmentText}
               onUpdateFullText={queue.updateResultText}
@@ -148,26 +157,6 @@ export default function Home() {
           isVisible={showSettings}
           onClose={() => setShowSettings(false)}
         />
-
-        {/* Status bar */}
-        <footer className="relative z-10 flex items-center justify-between px-6 h-7 text-[10.5px] mono border-t shrink-0"
-                style={{borderColor:'var(--line)', background:'var(--bg-1)', color:'var(--text-mut)'}}>
-          <div className="flex items-center gap-4">
-            <span className="flex items-center gap-1.5">
-              <span className={`w-1.5 h-1.5 rounded-full ${queue.isProcessingAny ? 'live-dot' : ''}`} style={{background: queue.isProcessingAny ? 'var(--accent)' : '#10b981'}}/>
-              {engineStatus}
-            </span>
-            <span style={{color:'var(--text-dim)'}}>device: {settings.device === 'cuda' ? 'gpu' : 'cpu'}</span>
-            {settings.vadFilter && <span style={{color:'var(--text-dim)'}}>vad: on</span>}
-          </div>
-          <div className="flex items-center gap-4">
-            <span>{queue.filesQueue.length} files</span>
-            <span className="opacity-60">•</span>
-            <span>queue {queueStatus}</span>
-            <span className="opacity-60">•</span>
-            <span>{settings.theme} · {settings.accent}</span>
-          </div>
-        </footer>
       </div>
     </ErrorBoundary>
   );

@@ -1,0 +1,6 @@
+# Optional source-development dependencies for speaker diarization.
+# They are intentionally not bundled in the standard desktop archive because
+# PyTorch and pyannote increase the distribution size by several gigabytes.
+torch>=2.1.0,<3.0.0
+torchaudio>=2.1.0,<3.0.0
+pyannote.audio>=3.1.0,<4.0.0

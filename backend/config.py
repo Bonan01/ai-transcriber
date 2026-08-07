@@ -1,6 +1,6 @@
 import os
 import sys
-from pathlib import Path
+import tempfile
 
 def get_app_base_dir() -> str:
     if getattr(sys, 'frozen', False):
@@ -15,7 +15,48 @@ def get_app_data_dir() -> str:
 APP_BASE_DIR = get_app_base_dir()
 APP_DATA_DIR = get_app_data_dir()
 
-MODELS_DIR = os.path.join(APP_BASE_DIR, "models")
+
+def _is_writable_dir(path: str) -> bool:
+    """Create and probe a directory without leaving a test file behind."""
+    try:
+        os.makedirs(path, exist_ok=True)
+        fd, probe = tempfile.mkstemp(prefix=".write-test-", dir=path)
+        os.close(fd)
+        os.unlink(probe)
+        return True
+    except OSError:
+        return False
+
+
+def _local_app_data_dir() -> str:
+    """Return the best available writable directory for application state."""
+    roots = [
+        os.environ.get("LOCALAPPDATA"),
+        os.environ.get("APPDATA"),
+        os.path.expanduser("~"),
+        tempfile.gettempdir(),
+    ]
+    for root in roots:
+        if not root:
+            continue
+        candidate = os.path.join(root, "AiTranscriber")
+        if _is_writable_dir(candidate):
+            return candidate
+    raise RuntimeError("AI Transcriber could not find a writable application data directory")
+
+
+LOCAL_STATE_DIR = _local_app_data_dir()
+
+# Prefer portable models next to the executable, but fall back to LocalAppData
+# when the app is launched from a protected directory such as Program Files.
+_portable_models_dir = os.path.join(APP_BASE_DIR, "models")
+MODELS_DIR = (
+    _portable_models_dir
+    if _is_writable_dir(_portable_models_dir)
+    else os.path.join(LOCAL_STATE_DIR, "models")
+)
 os.makedirs(MODELS_DIR, exist_ok=True)
+
+HISTORY_FILE = os.path.join(LOCAL_STATE_DIR, "transcripts.json")
 
 WORKER_TIMEOUT = 3600  # 1 hour

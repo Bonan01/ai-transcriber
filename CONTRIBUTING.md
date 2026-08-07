@@ -7,7 +7,7 @@ Thank you for your interest in contributing! This guide will help you get starte
 ### Prerequisites
 
 - **Python 3.10+**
-- **Node.js 18+**
+- **Node.js 20.9+**
 - **Git**
 
 ### Backend
@@ -24,7 +24,7 @@ pip install -r ../requirements.txt
 
 ```bash
 cd frontend
-npm install
+npm ci
 ```
 
 ### Running Locally
@@ -36,6 +36,7 @@ npm install
    ```
 2. In a separate terminal, start the desktop app:
    ```bash
+   $env:AITRANSCRIBER_FRONTEND_URL="http://127.0.0.1:3000"
    python app.py
    ```
 

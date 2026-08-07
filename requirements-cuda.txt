@@ -1,0 +1,3 @@
+# Optional build/runtime dependencies for NVIDIA CUDA 12 acceleration.
+nvidia-cublas-cu12>=12.0
+nvidia-cudnn-cu12>=9.0

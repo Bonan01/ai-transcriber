@@ -60,8 +60,8 @@ function FileCard({ file, active, onSelect, onRemove }: FileCardProps) {
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[12.5px] font-medium truncate" title={file.file.name}>{file.file.name}</div>
-          <div className="flex items-center gap-2 mt-0.5 text-[10.5px] mono" style={{color:'var(--text-mut)'}}>
+          <div className="text-[13.5px] font-medium truncate" title={file.file.name}>{file.file.name}</div>
+          <div className="flex items-center gap-2 mt-0.5 text-[11.5px] mono" style={{color:'var(--text-mut)'}}>
             {file.file.size > 0 && <span>{sizeMB}</span>}
             {durationStr && <><span className="opacity-50">·</span><span>{durationStr}</span></>}
             <span className="opacity-50">·</span>
@@ -98,7 +98,7 @@ function FileCard({ file, active, onSelect, onRemove }: FileCardProps) {
         </div>
       )}
       {file.status === 'error' && (
-        <div className="mt-2 text-[10.5px] mono px-2 py-1 rounded" style={{background:'color-mix(in oklch, var(--danger) 10%, transparent)', color:'var(--danger)'}}>
+        <div className="mt-2 text-[11.5px] mono px-2 py-1 rounded" style={{background:'color-mix(in oklch, var(--danger) 10%, transparent)', color:'var(--danger)'}}>
           ⚠ {file.message || 'Error occurred'}
         </div>
       )}
@@ -168,10 +168,10 @@ export function QueuePanel({
                  style={{background:'var(--bg-3)', color: dragOver ? 'var(--accent)' : 'var(--text-dim)'}}>
               <Icon name="upload-cloud" size={20}/>
             </div>
-            <div className="text-[13px] font-medium">
+            <div className="text-[14px] font-medium">
               {dragOver ? 'Drop to upload' : 'Add files to queue'}
             </div>
-            <div className="text-[10.5px] mono tracking-wider uppercase" style={{color:'var(--text-mut)'}}>
+            <div className="text-[12px] mono tracking-wider uppercase" style={{color:'var(--text-mut)'}}>
               MP3 · WAV · M4A · FLAC · OGG · MP4
             </div>
           </div>
@@ -193,8 +193,8 @@ export function QueuePanel({
       <div className="px-5 pb-2 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Icon name="queue" size={14}/>
-          <span className="text-[13px] font-semibold">Queue</span>
-          <span className="text-[11px] mono px-1.5 py-0.5 rounded" style={{background:'var(--bg-3)', color:'var(--text-dim)'}}>
+          <span className="text-[14px] font-semibold">Queue</span>
+          <span className="text-[12px] mono px-1.5 py-0.5 rounded" style={{background:'var(--bg-3)', color:'var(--text-dim)'}}>
             {files.length}
           </span>
         </div>
@@ -224,9 +224,9 @@ export function QueuePanel({
       <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 custom-scrollbar">
         {files.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6" style={{color:'var(--text-mut)'}}>
-            <div className="text-[12px]">No files in queue</div>
-            <div className="text-[11px] mt-1">Drop a file above to begin</div>
-            <div className="text-[10.5px] mono mt-3 opacity-60">Press <span className="kbd">↵</span> to start</div>
+            <div className="text-[13px]">No files in queue</div>
+            <div className="text-[12px] mt-1">Drop a file above to begin</div>
+            <div className="text-[12px] mono mt-3 opacity-60">Press <span className="kbd">↵</span> to start</div>
           </div>
         ) : (
           <ul className="flex flex-col gap-1">
@@ -243,7 +243,7 @@ export function QueuePanel({
         <button
           disabled={activeCount === 0 || isProcessingAny}
           onClick={onStartAll}
-          className="w-full h-10 rounded-lg text-[13px] font-medium flex items-center justify-center gap-2 transition disabled:opacity-40 disabled:cursor-not-allowed relative overflow-hidden group"
+          className="w-full h-11 rounded-lg text-[14px] font-medium flex items-center justify-center gap-2 transition disabled:opacity-40 disabled:cursor-not-allowed relative overflow-hidden group"
           style={{
             background: (activeCount > 0 && !isProcessingAny) ? 'linear-gradient(180deg, color-mix(in oklch, var(--accent) 90%, white 10%), var(--accent))' : 'var(--bg-3)',
             color: (activeCount > 0 && !isProcessingAny) ? '#fff' : 'var(--text-mut)',
@@ -256,10 +256,10 @@ export function QueuePanel({
             <Icon name="play" size={12}/>
           )}
           {isProcessingAny ? 'Processing...' : 'Start All'}
-          {activeCount > 0 && !isProcessingAny && <span className="mono opacity-90 text-[11.5px]">({activeCount})</span>}
+          {activeCount > 0 && !isProcessingAny && <span className="mono opacity-90 text-[12.5px]">({activeCount})</span>}
           {activeCount > 0 && !isProcessingAny && <span className="kbd ml-1" style={{background:'rgba(255,255,255,.18)', borderColor:'rgba(255,255,255,.25)', color:'rgba(255,255,255,.85)'}}>↵</span>}
         </button>
-        <div className="flex items-center justify-between text-[10.5px] mono px-1" style={{color:'var(--text-mut)'}}>
+        <div className="flex items-center justify-between text-[11.5px] mono px-1" style={{color:'var(--text-mut)'}}>
           <span>{doneCount} done · {transcribingCount} active · {waitingCount} waiting</span>
           {queuePaused && <span style={{color:'var(--danger)'}}>● paused</span>}
         </div>

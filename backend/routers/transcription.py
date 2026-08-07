@@ -1,74 +1,218 @@
-import os
-import shutil
-import tempfile
 import asyncio
 import logging
-import uuid
-import time
 import multiprocessing as mp
-from typing import Optional
+import os
+import queue as queue_module
+import re
+import shutil
+import tempfile
+import time
+import uuid
 from collections import defaultdict
-from fastapi import APIRouter, UploadFile, File, Form, WebSocket, WebSocketDisconnect, HTTPException
+from typing import Optional
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from werkzeug.utils import secure_filename
+
 from backend.config import MODELS_DIR, WORKER_TIMEOUT
 from backend.routers.models import KNOWN_MODELS
 
-logger = logging.getLogger(__name__)
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["transcription"])
 
-ALLOWED_EXTENSIONS = {'.mp3', '.mp4', '.wav', '.m4a', '.flac', '.ogg'}
-MAX_FILE_SIZE = 500 * 1024 * 1024  # 500 MB
+ALLOWED_EXTENSIONS = {".mp3", ".mp4", ".wav", ".m4a", ".flac", ".ogg"}
+ALLOWED_DEVICES = {"auto", "cpu", "cuda"}
+ALLOWED_COMPUTE_TYPES = {"auto", "float16", "int8", "int8_float16"}
+ACTIVE_STATUSES = {"queued", "loading_model", "transcribing", "diarizing"}
+VALID_STATUSES = ACTIVE_STATUSES | {"done", "error"}
+CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+LANGUAGE_PATTERN = re.compile(r"^[a-z]{2,8}$")
 
-# Rate limiting: max uploads per client per minute
+MAX_FILE_SIZE = 500 * 1024 * 1024
+UPLOAD_CHUNK_SIZE = 1024 * 1024
 RATE_LIMIT_MAX = 20
-RATE_LIMIT_WINDOW = 60  # seconds
+RATE_LIMIT_WINDOW = 60
+MAX_TASK_SNAPSHOTS = 200
 
-transcription_queue = asyncio.Queue()
+transcription_queue: asyncio.Queue[str] = asyncio.Queue()
 active_connections: dict[str, WebSocket] = {}
 active_processes: dict[str, mp.Process] = {}
 queue_state = {"is_paused": False}
-pending_tasks = {}
+pending_tasks: dict[str, dict] = {}
+task_snapshots: dict[str, dict] = {}
+_upload_timestamps: dict[str, list[float]] = defaultdict(list)
 
-# Simple in-memory rate limiter: {client_id: [timestamps]}
-_upload_timestamps: dict[str, list] = defaultdict(list)
+
+def reset_runtime_queue() -> None:
+    """Bind the queue to the current application event loop on each lifespan."""
+    global transcription_queue
+    transcription_queue = asyncio.Queue()
 
 
 def is_allowed_file(filename: str) -> bool:
-    ext = os.path.splitext(filename)[1].lower()
-    return ext in ALLOWED_EXTENSIONS
+    return os.path.splitext(filename)[1].lower() in ALLOWED_EXTENSIONS
 
 
 def check_rate_limit(client_id: str) -> bool:
-    """Returns True if request is allowed, False if rate limit exceeded."""
+    """Return True when the client is still inside the local upload limit."""
     now = time.monotonic()
-    timestamps = _upload_timestamps[client_id]
-    # Purge old timestamps
-    _upload_timestamps[client_id] = [t for t in timestamps if now - t < RATE_LIMIT_WINDOW]
-    if len(_upload_timestamps[client_id]) >= RATE_LIMIT_MAX:
+    recent = [stamp for stamp in _upload_timestamps[client_id] if now - stamp < RATE_LIMIT_WINDOW]
+    if len(recent) >= RATE_LIMIT_MAX:
+        _upload_timestamps[client_id] = recent
         return False
-    _upload_timestamps[client_id].append(now)
+    recent.append(now)
+    _upload_timestamps[client_id] = recent
+
+    # Avoid retaining arbitrary inactive client IDs forever.
+    if len(_upload_timestamps) > 256:
+        for key in list(_upload_timestamps):
+            if key == client_id:
+                continue
+            active = [stamp for stamp in _upload_timestamps[key] if now - stamp < RATE_LIMIT_WINDOW]
+            if active:
+                _upload_timestamps[key] = active
+            else:
+                _upload_timestamps.pop(key, None)
     return True
+
+
+def _prune_snapshots() -> None:
+    if len(task_snapshots) <= MAX_TASK_SNAPSHOTS:
+        return
+    completed = sorted(
+        (
+            (file_id, snapshot.get("updated_at", 0.0))
+            for file_id, snapshot in task_snapshots.items()
+            if snapshot.get("status") in {"done", "error"}
+        ),
+        key=lambda item: item[1],
+    )
+    for file_id, _ in completed:
+        if len(task_snapshots) <= MAX_TASK_SNAPSHOTS:
+            break
+        task_snapshots.pop(file_id, None)
+
+
+def _update_snapshot(client_id: str, message: dict) -> None:
+    file_id = message.get("file_id")
+    if not file_id:
+        return
+
+    snapshot = task_snapshots.setdefault(
+        file_id,
+        {
+            "file_id": file_id,
+            "client_id": client_id,
+            "filename": message.get("filename") or "Transcription",
+            "status": "queued",
+            "message": "In queue...",
+            "duration": 0.0,
+            "detected_language": None,
+            "segments": [],
+            "text": "",
+        },
+    )
+
+    if message.get("filename"):
+        snapshot["filename"] = message["filename"]
+    status = message.get("status")
+    if status in VALID_STATUSES:
+        snapshot["status"] = status
+    if message.get("message"):
+        snapshot["message"] = message["message"]
+    if message.get("duration"):
+        snapshot["duration"] = message["duration"]
+    if message.get("detected_language"):
+        snapshot["detected_language"] = message["detected_language"]
+
+    if message.get("event") == "segment" and message.get("segment") is not None:
+        segment = {
+            "start": message.get("start", 0.0),
+            "end": message.get("end", 0.0),
+            "text": message["segment"],
+        }
+        snapshot["segments"].append(segment)
+        snapshot["text"] += message["segment"]
+
+    result = message.get("result")
+    if isinstance(result, dict):
+        snapshot["segments"] = result.get("segments", [])
+        snapshot["text"] = result.get("text", "")
+        snapshot["duration"] = result.get("duration", snapshot["duration"])
+        snapshot["detected_language"] = result.get("language", snapshot["detected_language"])
+
+    snapshot["updated_at"] = time.monotonic()
+    _prune_snapshots()
+
+
+def _snapshot_message(snapshot: dict) -> dict:
+    return {
+        "event": "snapshot",
+        "file_id": snapshot["file_id"],
+        "filename": snapshot.get("filename", "Transcription"),
+        "status": snapshot["status"],
+        "message": snapshot.get("message"),
+        "duration": snapshot.get("duration", 0.0),
+        "detected_language": snapshot.get("detected_language"),
+        "result": {
+            "text": snapshot.get("text", ""),
+            "segments": snapshot.get("segments", []),
+            "language": snapshot.get("detected_language") or "",
+            "duration": snapshot.get("duration", 0.0),
+        },
+    }
 
 
 @router.websocket("/ws/{client_id}")
 async def websocket_endpoint(websocket: WebSocket, client_id: str):
+    host = websocket.headers.get("host", "").split(":")[0]
+    origin = websocket.headers.get("origin")
+    origin_host = urlparse(origin).hostname if origin else None
+    if (
+        not CLIENT_ID_PATTERN.fullmatch(client_id)
+        or host not in {"127.0.0.1", "localhost"}
+        or (origin_host is not None and origin_host not in {"127.0.0.1", "localhost"})
+    ):
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
     active_connections[client_id] = websocket
+
+    # A reconnect receives an authoritative snapshot instead of losing progress.
+    for snapshot in list(task_snapshots.values()):
+        if snapshot.get("client_id") == client_id:
+            await websocket.send_json(_snapshot_message(snapshot))
+
     try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
-        if client_id in active_connections:
-            del active_connections[client_id]
+        pass
+    finally:
+        # Do not let an old socket remove a newer replacement connection.
+        if active_connections.get(client_id) is websocket:
+            active_connections.pop(client_id, None)
 
 
 async def send_progress(client_id: str, message: dict):
-    if client_id in active_connections:
-        try:
-            await active_connections[client_id].send_json(message)
-        except Exception as e:
-            logger.error(f"Error sending progress to {client_id}: {e}")
+    _update_snapshot(client_id, message)
+    websocket = active_connections.get(client_id)
+    if websocket is None:
+        return
+    try:
+        await websocket.send_json(message)
+    except Exception as exc:
+        logger.warning("Progress connection for %s was lost: %s", client_id, exc)
+        if active_connections.get(client_id) is websocket:
+            active_connections.pop(client_id, None)
+
+
+@router.get("/queue-state")
+async def get_queue_state():
+    return {"is_paused": queue_state["is_paused"]}
 
 
 @router.post("/upload")
@@ -83,41 +227,51 @@ async def upload_audio(
     temperature: float = Form(0.0),
     vad_filter: bool = Form(True),
     vad_threshold: float = Form(0.5),
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
 ):
-    # Rate limiting
+    if not CLIENT_ID_PATTERN.fullmatch(client_id):
+        raise HTTPException(status_code=400, detail="Invalid client_id")
     if not check_rate_limit(client_id):
         raise HTTPException(status_code=429, detail="Too many uploads. Please wait before uploading more files.")
-
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
-
     if not is_allowed_file(file.filename):
         raise HTTPException(status_code=400, detail="File type not allowed")
+    if model_size not in KNOWN_MODELS:
+        raise HTTPException(status_code=400, detail="Invalid model_size provided")
+    if device not in ALLOWED_DEVICES:
+        raise HTTPException(status_code=400, detail="Invalid device provided")
+    if compute_type not in ALLOWED_COMPUTE_TYPES:
+        raise HTTPException(status_code=400, detail="Invalid compute_type provided")
+    if not 1 <= num_workers <= 32:
+        raise HTTPException(status_code=400, detail="CPU threads must be between 1 and 32")
+    if language and language != "auto" and not LANGUAGE_PATTERN.fullmatch(language):
+        raise HTTPException(status_code=400, detail="Invalid language code")
 
+    temperature = max(0.0, min(1.0, temperature))
+    vad_threshold = max(0.0, min(1.0, vad_threshold))
     file_id = str(uuid.uuid4())
     secure_name = secure_filename(file.filename)
     if not secure_name:
-        ext = os.path.splitext(file.filename)[1].lower()
-        secure_name = f"audio_{file_id[:8]}{ext}"
-
-    if model_size not in KNOWN_MODELS:
-        raise HTTPException(status_code=400, detail="Invalid model_size provided")
-
-    # Validate vad_threshold range
-    vad_threshold = max(0.0, min(1.0, vad_threshold))
+        extension = os.path.splitext(file.filename)[1].lower()
+        secure_name = f"audio_{file_id[:8]}{extension}"
 
     temp_dir = tempfile.mkdtemp(prefix="transcriber_")
     temp_file_path = os.path.join(temp_dir, secure_name)
 
     try:
+        total_size = 0
         with open(temp_file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        file_size = os.path.getsize(temp_file_path)
-        if file_size > MAX_FILE_SIZE:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            raise HTTPException(status_code=413, detail="File too large (max 500MB)")
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > MAX_FILE_SIZE:
+                    raise HTTPException(status_code=413, detail="File too large (max 500MB)")
+                buffer.write(chunk)
+        if total_size == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
         task_data = {
             "client_id": client_id,
@@ -129,7 +283,7 @@ async def upload_audio(
             "device": device,
             "compute_type": compute_type,
             "hf_token": hf_token,
-            "num_workers": num_workers,
+            "cpu_threads": num_workers,
             "language": language,
             "temperature": temperature,
             "vad_filter": vad_filter,
@@ -137,16 +291,26 @@ async def upload_audio(
         }
 
         pending_tasks[file_id] = task_data
+        _update_snapshot(
+            client_id,
+            {
+                "file_id": file_id,
+                "filename": secure_name,
+                "status": "queued",
+                "message": "File added to queue",
+            },
+        )
         await transcription_queue.put(file_id)
-
         return {"file_id": file_id, "status": "queued", "message": "File added to queue"}
-
     except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Upload error: {e}")
         shutil.rmtree(temp_dir, ignore_errors=True)
-        raise HTTPException(status_code=500, detail="Failed to process upload")
+        raise
+    except Exception as exc:
+        logger.exception("Upload failed: %s", exc)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail="Failed to process upload") from exc
+    finally:
+        await file.close()
 
 
 @router.post("/cancel/{file_id}")
@@ -154,14 +318,24 @@ async def cancel_task(file_id: str):
     if file_id in pending_tasks:
         task = pending_tasks.pop(file_id)
         shutil.rmtree(task["temp_dir"], ignore_errors=True)
-        await send_progress(task["client_id"], {"file_id": file_id, "status": "error", "message": "Cancelled by user"})
+        await send_progress(
+            task["client_id"],
+            {"event": "status", "file_id": file_id, "status": "error", "message": "Cancelled by user"},
+        )
         return {"status": "cancelled"}
 
-    if file_id in active_processes:
-        p = active_processes[file_id]
-        if p.is_alive():
-            p.terminate()
-            p.join(timeout=2.0)
+    process = active_processes.get(file_id)
+    if process is not None:
+        snapshot = task_snapshots.get(file_id, {})
+        client_id = snapshot.get("client_id")
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=2.0)
+        if client_id:
+            await send_progress(
+                client_id,
+                {"event": "status", "file_id": file_id, "status": "error", "message": "Cancelled by user"},
+            )
         return {"status": "terminated"}
 
     return {"status": "not_found"}
@@ -183,10 +357,11 @@ def transcribe_worker(task_data, progress_queue, result_queue):
     try:
         try:
             import torch
-            _torch_available = True
+
+            torch_available = True
         except ImportError:
             torch = None
-            _torch_available = False
+            torch_available = False
 
         from faster_whisper import WhisperModel
 
@@ -195,86 +370,91 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         compute_type = task_data["compute_type"]
         language = task_data["language"]
         temperature = task_data["temperature"]
-        num_workers = task_data.get("num_workers", 1)
+        cpu_threads = task_data.get("cpu_threads", 1)
         temp_file_path = task_data["temp_file_path"]
         hf_token = task_data.get("hf_token", "")
         vad_filter = task_data.get("vad_filter", True)
         vad_threshold = task_data.get("vad_threshold", 0.5)
 
-        progress_queue.put({"type": "status", "status": "loading_model", "message": f"Loading '{model_size}' on {device.upper()}..."})
+        progress_queue.put(
+            {"type": "status", "status": "loading_model", "message": f"Loading '{model_size}' on {device.upper()}..."}
+        )
 
         if device == "auto":
             try:
-                if _torch_available and torch.cuda.is_available():
+                if torch_available and torch.cuda.is_available():
                     device = "cuda"
                 else:
-                    try:
-                        import ctranslate2
-                        supported = ctranslate2.get_supported_compute_types("cuda")
-                        device = "cuda" if supported else "cpu"
-                    except Exception:
-                        device = "cpu"
+                    import ctranslate2
+
+                    ctranslate2.get_supported_compute_types("cuda")
+                    device = "cuda"
             except Exception:
                 device = "cpu"
 
         if compute_type == "auto":
             compute_type = "float16" if device == "cuda" else "int8"
 
+        model_kwargs = {
+            "device": device,
+            "compute_type": compute_type,
+            "cpu_threads": cpu_threads,
+            "num_workers": 1,
+            "download_root": MODELS_DIR,
+        }
         try:
             try:
-                model = WhisperModel(model_size, device=device, compute_type=compute_type, num_workers=num_workers, download_root=MODELS_DIR, local_files_only=True)
-            except Exception as e:
-                if "cublas" in str(e).lower():
-                    raise e
-                progress_queue.put({"type": "status", "status": "loading_model", "message": f"Downloading '{model_size}' model..."})
-                model = WhisperModel(model_size, device=device, compute_type=compute_type, num_workers=num_workers, download_root=MODELS_DIR, local_files_only=False)
-        except Exception as dl_e:
-            error_msg = str(dl_e)
-            if "cublas" in error_msg.lower():
-                raise Exception("Отсутствуют драйверы CUDA 12 (cublas64_12.dll). В настройках перейдите в раздел CUDA Toolkit Installer или переключите устройство на CPU.")
-            raise dl_e
+                model = WhisperModel(model_size, local_files_only=True, **model_kwargs)
+            except Exception as exc:
+                if "cublas" in str(exc).lower() or "cudnn" in str(exc).lower():
+                    raise
+                progress_queue.put(
+                    {"type": "status", "status": "loading_model", "message": f"Downloading '{model_size}' model..."}
+                )
+                model = WhisperModel(model_size, local_files_only=False, **model_kwargs)
+        except Exception as exc:
+            error_message = str(exc)
+            if "cublas" in error_message.lower() or "cudnn" in error_message.lower():
+                raise RuntimeError(
+                    "CUDA runtime is unavailable. Use a CUDA-enabled build or switch Hardware Device to CPU."
+                ) from exc
+            raise
 
         progress_queue.put({"type": "status", "status": "transcribing", "message": "Starting transcription..."})
 
-        # Build VAD parameters
-        vad_parameters = {}
-        if vad_filter:
-            vad_parameters = {"threshold": vad_threshold}
-
+        vad_parameters = {"threshold": vad_threshold} if vad_filter else {}
         segments, info = model.transcribe(
             temp_file_path,
             language=language if language != "auto" else None,
             temperature=temperature,
             vad_filter=vad_filter,
-            **({"vad_parameters": vad_parameters} if vad_filter and vad_parameters else {})
+            **({"vad_parameters": vad_parameters} if vad_parameters else {}),
         )
 
-        # Send duration info so frontend can compute real % progress
-        duration = info.duration if hasattr(info, "duration") and info.duration else 0.0
-        progress_queue.put({
-            "type": "info",
-            "message": f"Language: {info.language} ({info.language_probability:.2f})",
-            "duration": duration,
-            "detected_language": info.language,
-        })
+        duration = info.duration if getattr(info, "duration", None) else 0.0
+        progress_queue.put(
+            {
+                "type": "info",
+                "message": f"Language: {info.language} ({info.language_probability:.2f})",
+                "duration": duration,
+                "detected_language": info.language,
+            }
+        )
 
-        full_text = []
-        full_segments = []
-
+        full_text: list[str] = []
+        full_segments: list[dict] = []
         for segment in segments:
             full_text.append(segment.text)
-            full_segments.append({
-                "start": segment.start,
-                "end": segment.end,
-                "text": segment.text
-            })
-            progress_queue.put({
-                "type": "progress",
-                "segment": segment.text,
-                "start": segment.start,
-                "end": segment.end,
-                "duration": duration,
-            })
+            full_segments.append({"start": segment.start, "end": segment.end, "text": segment.text})
+            progress_queue.put(
+                {
+                    "type": "progress",
+                    "segment": segment.text,
+                    "start": segment.start,
+                    "end": segment.end,
+                    "duration": duration,
+                }
+            )
 
         result = {
             "text": "".join(full_text),
@@ -284,61 +464,109 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         }
 
         if hf_token:
-            progress_queue.put({"type": "status", "status": "loading_model", "message": "Running Speaker Diarization..."})
+            progress_queue.put(
+                {"type": "status", "status": "diarizing", "message": "Running speaker diarization..."}
+            )
             try:
-                if not _torch_available:
-                    raise ImportError("torch is not installed — diarization requires PyTorch.")
+                if not torch_available:
+                    raise ImportError("torch is not installed")
                 from pyannote.audio import Pipeline
 
                 pipeline = Pipeline.from_pretrained(
                     "pyannote/speaker-diarization-3.1",
-                    use_auth_token=hf_token
+                    use_auth_token=hf_token,
                 )
-
                 if device == "cuda" and torch.cuda.is_available():
                     pipeline.to(torch.device("cuda"))
 
                 diarization = pipeline(temp_file_path)
-
-                for seg in result["segments"]:
-                    max_overlap = 0
+                speaker_turns = list(diarization.itertracks(yield_label=True))
+                for segment in result["segments"]:
+                    max_overlap = 0.0
                     best_speaker = "Speaker ?"
-                    for turn, _, speaker in diarization.itertracks(yield_label=True):
-                        overlap = max(0, min(seg["end"], turn.end) - max(seg["start"], turn.start))
+                    for turn, _, speaker in speaker_turns:
+                        overlap = max(
+                            0.0,
+                            min(segment["end"], turn.end) - max(segment["start"], turn.start),
+                        )
                         if overlap > max_overlap:
                             max_overlap = overlap
                             best_speaker = speaker
-                    seg["speaker"] = best_speaker
+                    segment["speaker"] = best_speaker
 
-                diarized_text = ""
+                diarized_text: list[str] = []
                 current_speaker = None
-                for seg in result["segments"]:
-                    if seg["speaker"] != current_speaker:
-                        diarized_text += f"\n\n[{seg['speaker']}]: "
-                        current_speaker = seg["speaker"]
-                    diarized_text += seg["text"] + " "
-
-                result["text"] = diarized_text.strip()
-
+                for segment in result["segments"]:
+                    if segment["speaker"] != current_speaker:
+                        diarized_text.append(f"\n\n[{segment['speaker']}]: ")
+                        current_speaker = segment["speaker"]
+                    diarized_text.append(segment["text"] + " ")
+                result["text"] = "".join(diarized_text).strip()
             except ImportError:
-                progress_queue.put({"type": "info", "message": "Diarization skipped: pyannote.audio or torch not installed."})
-            except Exception as e:
-                progress_queue.put({"type": "info", "message": f"Diarization failed: {e}"})
+                progress_queue.put(
+                    {"type": "info", "message": "Diarization skipped: install the optional diarization dependencies."}
+                )
+            except Exception as exc:
+                progress_queue.put({"type": "info", "message": f"Diarization failed: {exc}"})
 
         result_queue.put({"success": True, "result": result})
+    except Exception as exc:
+        result_queue.put({"success": False, "error": str(exc)})
 
-    except Exception as e:
-        result_queue.put({"success": False, "error": str(e)})
+
+async def _forward_worker_message(file_id: str, client_id: str, message: dict) -> None:
+    message_type = message.get("type")
+    if message_type == "status":
+        await send_progress(
+            client_id,
+            {
+                "event": "status",
+                "file_id": file_id,
+                "status": message["status"],
+                "message": message["message"],
+            },
+        )
+    elif message_type == "info":
+        await send_progress(
+            client_id,
+            {
+                "event": "info",
+                "file_id": file_id,
+                "message": message["message"],
+                "duration": message.get("duration", 0),
+                "detected_language": message.get("detected_language"),
+            },
+        )
+    elif message_type == "progress":
+        await send_progress(
+            client_id,
+            {
+                "event": "segment",
+                "file_id": file_id,
+                "segment": message["segment"],
+                "start": message["start"],
+                "end": message["end"],
+                "duration": message.get("duration", 0),
+            },
+        )
+
+
+async def _drain_progress_queue(file_id: str, client_id: str, progress_queue) -> None:
+    while True:
+        try:
+            message = progress_queue.get_nowait()
+        except queue_module.Empty:
+            return
+        await _forward_worker_message(file_id, client_id, message)
 
 
 async def process_queue():
     while True:
         if queue_state["is_paused"]:
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.25)
             continue
 
         file_id = await transcription_queue.get()
-
         if file_id not in pending_tasks:
             transcription_queue.task_done()
             continue
@@ -346,89 +574,120 @@ async def process_queue():
         task = pending_tasks.pop(file_id)
         client_id = task["client_id"]
         temp_dir = task["temp_dir"]
-
         progress_queue = mp.Queue()
         result_queue = mp.Queue()
-
-        p = mp.Process(target=transcribe_worker, args=(task, progress_queue, result_queue))
-        active_processes[file_id] = p
-        p.start()
-
-        start_time = asyncio.get_event_loop().time()
+        process = mp.Process(target=transcribe_worker, args=(task, progress_queue, result_queue))
+        active_processes[file_id] = process
+        started_at = asyncio.get_running_loop().time()
+        result = None
+        timed_out = False
+        process_started = False
 
         try:
-            timed_out = False
-            while p.is_alive() or not progress_queue.empty() or not result_queue.empty():
-                elapsed = asyncio.get_event_loop().time() - start_time
-                if elapsed > WORKER_TIMEOUT and p.is_alive():
-                    logger.error(f"Worker for {file_id} timed out after {WORKER_TIMEOUT}s — terminating.")
-                    p.terminate()
-                    p.join(timeout=3.0)
-                    timed_out = True
-                    await send_progress(client_id, {
-                        "file_id": file_id,
-                        "status": "error",
-                        "message": f"Transcription timed out after {WORKER_TIMEOUT // 60} minutes."
-                    })
+            process.start()
+            process_started = True
+            while True:
+                await _drain_progress_queue(file_id, client_id, progress_queue)
+                try:
+                    result = result_queue.get_nowait()
+                except queue_module.Empty:
+                    pass
+                if result is not None:
                     break
 
-                while not progress_queue.empty():
-                    msg = progress_queue.get()
-                    if msg["type"] == "status":
-                        await send_progress(client_id, {"file_id": file_id, "status": msg["status"], "message": msg["message"]})
-                    elif msg["type"] == "info":
-                        await send_progress(client_id, {
+                elapsed = asyncio.get_running_loop().time() - started_at
+                if elapsed > WORKER_TIMEOUT and process.is_alive():
+                    logger.error("Worker for %s timed out after %ss", file_id, WORKER_TIMEOUT)
+                    process.terminate()
+                    process.join(timeout=3.0)
+                    timed_out = True
+                    await send_progress(
+                        client_id,
+                        {
+                            "event": "status",
                             "file_id": file_id,
-                            "status": "info",
-                            "message": msg["message"],
-                            "duration": msg.get("duration", 0),
-                            "detected_language": msg.get("detected_language"),
-                        })
-                    elif msg["type"] == "progress":
-                        await send_progress(client_id, {
-                            "file_id": file_id,
-                            "status": "progress",
-                            "segment": msg["segment"],
-                            "start": msg["start"],
-                            "end": msg["end"],
-                            "duration": msg.get("duration", 0),
-                        })
+                            "status": "error",
+                            "message": f"Transcription timed out after {WORKER_TIMEOUT // 60} minutes.",
+                        },
+                    )
+                    break
 
-                if not result_queue.empty():
+                if not process.is_alive():
+                    process.join(timeout=1.0)
+                    await _drain_progress_queue(file_id, client_id, progress_queue)
+                    try:
+                        result = await asyncio.to_thread(result_queue.get, True, 0.5)
+                    except queue_module.Empty:
+                        result = None
                     break
 
                 await asyncio.sleep(0.1)
 
+            await _drain_progress_queue(file_id, client_id, progress_queue)
+
             if not timed_out:
-                if p.exitcode is not None and p.exitcode != 0 and result_queue.empty():
-                    await send_progress(client_id, {"file_id": file_id, "status": "error", "message": "Process terminated or crashed"})
-                elif not result_queue.empty():
-                    res = result_queue.get()
-                    if res["success"]:
-                        await send_progress(client_id, {
+                if result is None:
+                    current_status = task_snapshots.get(file_id, {}).get("status")
+                    if current_status != "error":
+                        await send_progress(
+                            client_id,
+                            {
+                                "event": "status",
+                                "file_id": file_id,
+                                "status": "error",
+                                "message": "Transcription process terminated unexpectedly.",
+                            },
+                        )
+                elif result["success"]:
+                    await send_progress(
+                        client_id,
+                        {
+                            "event": "status",
                             "file_id": file_id,
                             "status": "done",
                             "message": "Transcription complete.",
-                            "result": res["result"]
-                        })
-                        try:
-                            from plyer import notification
-                            notification.notify(
-                                title="AI Transcriber",
-                                message=f"Finished: {task['filename']}",
-                                app_name="AI Transcriber",
-                                timeout=5
-                            )
-                        except Exception:
-                            pass
-                    else:
-                        await send_progress(client_id, {"file_id": file_id, "status": "error", "message": res["error"]})
+                            "result": result["result"],
+                        },
+                    )
+                    try:
+                        from plyer import notification
 
-        except Exception as e:
-            logger.error(f"Error managing process for {file_id}: {e}")
-            await send_progress(client_id, {"file_id": file_id, "status": "error", "message": str(e)})
+                        notification.notify(
+                            title="AI Transcriber",
+                            message=f"Finished: {task['filename']}",
+                            app_name="AI Transcriber",
+                            timeout=5,
+                        )
+                    except Exception:
+                        pass
+                else:
+                    await send_progress(
+                        client_id,
+                        {
+                            "event": "status",
+                            "file_id": file_id,
+                            "status": "error",
+                            "message": result["error"],
+                        },
+                    )
+        except Exception as exc:
+            logger.exception("Failed to manage transcription process %s: %s", file_id, exc)
+            await send_progress(
+                client_id,
+                {"event": "status", "file_id": file_id, "status": "error", "message": str(exc)},
+            )
         finally:
-            if file_id in active_processes:
-                del active_processes[file_id]
+            if process_started and process.is_alive():
+                process.terminate()
+            if process_started:
+                process.join(timeout=2.0)
+            if active_processes.get(file_id) is process:
+                active_processes.pop(file_id, None)
+            for mp_queue in (progress_queue, result_queue):
+                try:
+                    mp_queue.close()
+                    mp_queue.cancel_join_thread()
+                except Exception:
+                    pass
             shutil.rmtree(temp_dir, ignore_errors=True)
             transcription_queue.task_done()

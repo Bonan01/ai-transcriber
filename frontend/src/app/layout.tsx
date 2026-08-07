@@ -1,9 +1,5 @@
 import type { Metadata } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
-
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
-const jbMono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono" });
 
 export const metadata: Metadata = {
   title: "AiTranscriber",
@@ -20,7 +16,7 @@ export default function RootLayout({
   // sync will happen via a client component or useSettings hook in page.tsx
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${inter.variable} ${jbMono.variable} min-h-screen flex flex-col font-sans`}>
+      <body className="min-h-screen flex flex-col font-sans">
         {children}
       </body>
     </html>

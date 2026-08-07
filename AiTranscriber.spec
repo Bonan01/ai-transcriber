@@ -55,6 +55,15 @@ all_datas = (
 # ctranslate2 packs its own DLLs — collect them
 ct2_binaries = collect_dynamic_libs('ctranslate2')
 
+# Include pip-installed CUDA runtime DLLs when they are present in the build
+# environment. An environment without these packages produces a CPU build.
+cuda_binaries = []
+for cuda_package in ('nvidia.cublas', 'nvidia.cudnn'):
+    try:
+        cuda_binaries += collect_dynamic_libs(cuda_package)
+    except Exception:
+        pass
+
 # ── Hidden imports ──────────────────────────────────────────────────────────
 
 hidden_imports = [
@@ -88,6 +97,9 @@ hidden_imports = [
     'tokenizers',
     'huggingface_hub',
     'huggingface_hub.utils',
+    # Optional CUDA runtime packages (warnings are harmless in CPU builds)
+    'nvidia.cublas',
+    'nvidia.cudnn',
     # pywebview
     'webview',
     'webview.platforms',
@@ -117,7 +129,7 @@ hidden_imports = [
 a = Analysis(
     ['app.py'],
     pathex=[ROOT],
-    binaries=ct2_binaries,
+    binaries=ct2_binaries + cuda_binaries,
     datas=all_datas,
     hiddenimports=hidden_imports,
     hookspath=[],
@@ -125,7 +137,7 @@ a = Analysis(
     runtime_hooks=[],
     excludes=[
         # These are large optional deps — exclude to keep size manageable.
-        # User can install them separately if they want diarization.
+        # Source users can install them separately if they want diarization.
         'torch',
         'torchaudio',
         'pyannote',

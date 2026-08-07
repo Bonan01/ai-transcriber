@@ -1,5 +1,6 @@
 import sys
 import asyncio
+import importlib.util
 import threading
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
@@ -12,6 +13,13 @@ router = APIRouter(prefix="/system", tags=["system"])
 # it sends POST /system/show to signal the first instance to show its window.
 _show_window_lock = threading.Lock()
 _show_window_pending = False
+
+
+def _module_available(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ModuleNotFoundError, AttributeError):
+        return False
 
 
 @router.post("/show")
@@ -45,32 +53,45 @@ async def check_cuda():
     except ImportError:
         try:
             import ctranslate2
-            has_cuda = "cuda" in ctranslate2.get_supported_compute_types("cuda")
+            has_cuda = bool(ctranslate2.get_supported_compute_types("cuda"))
         except Exception:
             has_cuda = False
     except Exception:
         has_cuda = False
 
-    has_cublas = False
-    try:
-        import nvidia.cublas
-        has_cublas = True
-    except ImportError:
-        pass
+    has_cublas = _module_available("nvidia.cublas")
+    has_diarization = (
+        _module_available("torch")
+        and _module_available("pyannote.audio")
+    )
+    is_frozen = bool(getattr(sys, "frozen", False))
+    can_install_cuda = not is_frozen and _module_available("pip")
 
     return {
         "has_cuda": has_cuda,
-        "has_cublas_pip": has_cublas
+        "has_cublas_pip": has_cublas,
+        "has_diarization": has_diarization,
+        "can_install_cuda": can_install_cuda,
+        "is_frozen": is_frozen,
     }
 
 @router.post("/cuda/install")
 async def install_cuda():
     import subprocess
+    if getattr(sys, "frozen", False):
+        raise HTTPException(
+            status_code=409,
+            detail="CUDA libraries cannot be installed into the packaged app. Use a build that includes CUDA support.",
+        )
+    if not _module_available("pip"):
+        raise HTTPException(status_code=409, detail="pip is not available in this Python environment")
+
     python_exe = sys.executable
     try:
         await asyncio.to_thread(
-            subprocess.check_call,
+            subprocess.run,
             [python_exe, "-m", "pip", "install", "nvidia-cublas-cu12", "nvidia-cudnn-cu12"],
+            check=True,
             timeout=300,
         )
         return {"status": "success", "message": "CUDA Libraries installed."}

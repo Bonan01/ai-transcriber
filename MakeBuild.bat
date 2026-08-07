@@ -9,7 +9,7 @@ echo.
 
 echo [1/2] Собираем интерфейс (Frontend)...
 cd frontend
-call npm.cmd install
+call npm.cmd ci
 call npm.cmd run build
 if %errorlevel% neq 0 (
     color 0C

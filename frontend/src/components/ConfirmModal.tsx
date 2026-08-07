@@ -40,18 +40,18 @@ export function ConfirmModal({
             className="glass p-6 max-w-sm w-full mx-4 space-y-4"
             onClick={e => e.stopPropagation()}
           >
-            <h2 className="text-white font-semibold text-lg">{title}</h2>
-            <p className="text-white/60 text-sm">{message}</p>
+            <h2 className="text-white font-semibold text-xl">{title}</h2>
+            <p className="text-white/60 text-base">{message}</p>
             <div className="flex space-x-3 pt-2">
               <button
                 onClick={onCancel}
-                className="flex-1 py-2 rounded-xl border border-white/10 text-white/60 text-sm hover:bg-white/5 transition-colors"
+                className="flex-1 py-2 rounded-xl border border-white/10 text-white/60 text-base hover:bg-white/5 transition-colors"
               >
                 {cancelLabel}
               </button>
               <button
                 onClick={onConfirm}
-                className={`flex-1 py-2 rounded-xl text-white text-sm font-medium transition-all hover:brightness-110 ${
+                className={`flex-1 py-2 rounded-xl text-white text-base font-medium transition-all hover:brightness-110 ${
                   dangerous ? "bg-red-500" : "bg-[var(--accent)]"
                 }`}
               >

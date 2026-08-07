@@ -1,0 +1,224 @@
+// Central type definitions for the entire application
+
+export type TranscriptionStatus =
+  | "idle"
+  | "queued"
+  | "loading_model"
+  | "transcribing"
+  | "diarizing"
+  | "done"
+  | "error";
+
+export const ACTIVE_STATUSES: TranscriptionStatus[] = [
+  "queued",
+  "loading_model",
+  "transcribing",
+  "diarizing",
+];
+
+export const isActiveStatus = (s: TranscriptionStatus): boolean =>
+  ACTIVE_STATUSES.includes(s);
+
+export interface Segment {
+  start: number;
+  end: number;
+  text: string;
+  speaker?: string;
+}
+
+export interface QueuedFile {
+  localId: string;
+  backendId?: string;
+  file: File;
+  status: TranscriptionStatus;
+  message: string;
+  resultText: string;
+  segments: Segment[];
+  /** Audio duration in seconds (set from backend info event) */
+  duration?: number;
+  /** Detected language code (e.g. "en", "ru") */
+  detectedLanguage?: string;
+  /** Processing start timestamp (ms) for speed calculation */
+  processingStartedAt?: number;
+  /** Processing end timestamp (ms) for speed calculation */
+  processingEndedAt?: number;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  downloaded: boolean;
+  size_mb: number;
+  download_progress?: number | null;
+  download_status?: string | null;
+}
+
+export interface CudaInfo {
+  has_cuda: boolean;
+  has_cublas_pip: boolean;
+  has_diarization: boolean;
+  can_install_cuda: boolean;
+  is_frozen: boolean;
+}
+
+export interface ProgressData {
+  file_id: string;
+  filename?: string;
+  event?: "status" | "info" | "segment" | "snapshot";
+  status?: TranscriptionStatus;
+  message?: string;
+  segment?: string;
+  start?: number;
+  end?: number;
+  duration?: number;
+  detected_language?: string;
+  result?: {
+    text: string;
+    segments: Segment[];
+    language: string;
+    duration?: number;
+  };
+}
+
+export interface HistoryRecord {
+  localId: string;
+  backendId?: string;
+  name: string;
+  resultText: string;
+  segments: Segment[];
+  duration?: number;
+  detectedLanguage?: string;
+  processingStartedAt?: number;
+  processingEndedAt?: number;
+}
+
+export type AccentColor = "blue" | "emerald" | "purple" | "rose" | "amber" | "cyan";
+export type ThemeMode = "dark" | "light" | "system";
+
+export interface AppSettings {
+  modelSize: string;
+  language: string;
+  temperature: number;
+  device: string;
+  computeType: string;
+  numWorkers: number;
+  theme: ThemeMode;
+  accent: AccentColor;
+  vadFilter: boolean;
+  vadThreshold: number;
+}
+
+export const KNOWN_MODELS = [
+  { id: "tiny",     name: "Tiny (Fastest, lowest accuracy)" },
+  { id: "base",     name: "Base (Fast, low accuracy)" },
+  { id: "small",    name: "Small (Balanced)" },
+  { id: "medium",   name: "Medium (Slow, high accuracy)" },
+  { id: "large-v2", name: "Large v2 (Slow, high accuracy)" },
+  { id: "large-v3", name: "Large v3 (Slowest, best accuracy)" },
+];
+
+// Full Whisper language list (99 languages)
+export const WHISPER_LANGUAGES: { value: string; label: string }[] = [
+  { value: "auto",  label: "Auto-detect" },
+  { value: "en",    label: "English" },
+  { value: "ru",    label: "Russian" },
+  { value: "zh",    label: "Chinese" },
+  { value: "de",    label: "German" },
+  { value: "es",    label: "Spanish" },
+  { value: "fr",    label: "French" },
+  { value: "it",    label: "Italian" },
+  { value: "ja",    label: "Japanese" },
+  { value: "ko",    label: "Korean" },
+  { value: "pt",    label: "Portuguese" },
+  { value: "ar",    label: "Arabic" },
+  { value: "tr",    label: "Turkish" },
+  { value: "pl",    label: "Polish" },
+  { value: "nl",    label: "Dutch" },
+  { value: "sv",    label: "Swedish" },
+  { value: "cs",    label: "Czech" },
+  { value: "ro",    label: "Romanian" },
+  { value: "hu",    label: "Hungarian" },
+  { value: "uk",    label: "Ukrainian" },
+  { value: "fi",    label: "Finnish" },
+  { value: "da",    label: "Danish" },
+  { value: "no",    label: "Norwegian" },
+  { value: "sk",    label: "Slovak" },
+  { value: "bg",    label: "Bulgarian" },
+  { value: "hr",    label: "Croatian" },
+  { value: "vi",    label: "Vietnamese" },
+  { value: "th",    label: "Thai" },
+  { value: "id",    label: "Indonesian" },
+  { value: "ms",    label: "Malay" },
+  { value: "el",    label: "Greek" },
+  { value: "he",    label: "Hebrew" },
+  { value: "fa",    label: "Persian" },
+  { value: "hi",    label: "Hindi" },
+  { value: "bn",    label: "Bengali" },
+  { value: "ur",    label: "Urdu" },
+  { value: "ta",    label: "Tamil" },
+  { value: "te",    label: "Telugu" },
+  { value: "ml",    label: "Malayalam" },
+  { value: "kn",    label: "Kannada" },
+  { value: "mr",    label: "Marathi" },
+  { value: "gu",    label: "Gujarati" },
+  { value: "pa",    label: "Punjabi" },
+  { value: "si",    label: "Sinhala" },
+  { value: "ne",    label: "Nepali" },
+  { value: "km",    label: "Khmer" },
+  { value: "lo",    label: "Lao" },
+  { value: "my",    label: "Myanmar" },
+  { value: "ka",    label: "Georgian" },
+  { value: "am",    label: "Amharic" },
+  { value: "az",    label: "Azerbaijani" },
+  { value: "kk",    label: "Kazakh" },
+  { value: "uz",    label: "Uzbek" },
+  { value: "hy",    label: "Armenian" },
+  { value: "be",    label: "Belarusian" },
+  { value: "lt",    label: "Lithuanian" },
+  { value: "lv",    label: "Latvian" },
+  { value: "et",    label: "Estonian" },
+  { value: "sl",    label: "Slovenian" },
+  { value: "mk",    label: "Macedonian" },
+  { value: "sq",    label: "Albanian" },
+  { value: "sr",    label: "Serbian" },
+  { value: "bs",    label: "Bosnian" },
+  { value: "ca",    label: "Catalan" },
+  { value: "gl",    label: "Galician" },
+  { value: "eu",    label: "Basque" },
+  { value: "cy",    label: "Welsh" },
+  { value: "is",    label: "Icelandic" },
+  { value: "ga",    label: "Irish" },
+  { value: "mt",    label: "Maltese" },
+  { value: "af",    label: "Afrikaans" },
+  { value: "sw",    label: "Swahili" },
+  { value: "yo",    label: "Yoruba" },
+  { value: "ha",    label: "Hausa" },
+  { value: "ig",    label: "Igbo" },
+  { value: "so",    label: "Somali" },
+  { value: "rw",    label: "Kinyarwanda" },
+  { value: "mg",    label: "Malagasy" },
+  { value: "sn",    label: "Shona" },
+  { value: "ny",    label: "Chichewa" },
+  { value: "zu",    label: "Zulu" },
+  { value: "xh",    label: "Xhosa" },
+  { value: "ht",    label: "Haitian Creole" },
+  { value: "tl",    label: "Filipino" },
+  { value: "jv",    label: "Javanese" },
+  { value: "su",    label: "Sundanese" },
+  { value: "mn",    label: "Mongolian" },
+  { value: "tt",    label: "Tatar" },
+  { value: "ky",    label: "Kyrgyz" },
+  { value: "tg",    label: "Tajik" },
+  { value: "tk",    label: "Turkmen" },
+  { value: "ps",    label: "Pashto" },
+  { value: "sd",    label: "Sindhi" },
+  { value: "lb",    label: "Luxembourgish" },
+  { value: "mi",    label: "Maori" },
+  { value: "sa",    label: "Sanskrit" },
+  { value: "la",    label: "Latin" },
+  { value: "fo",    label: "Faroese" },
+  { value: "ln",    label: "Lingala" },
+  { value: "yi",    label: "Yiddish" },
+  { value: "oc",    label: "Occitan" },
+  { value: "br",    label: "Breton" },
+];

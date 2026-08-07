@@ -7,6 +7,8 @@ import ctypes
 import logging
 
 logger = logging.getLogger(__name__)
+SERVER_URL = "http://127.0.0.1:8000"
+FRONTEND_URL = os.environ.get("AITRANSCRIBER_FRONTEND_URL", SERVER_URL).rstrip("/")
 
 # ---------------------------------------------------------------------------
 # Single-instance check (Windows named mutex)
@@ -30,7 +32,7 @@ def _signal_existing_instance():
     import urllib.request
     try:
         req = urllib.request.Request(
-            "http://127.0.0.1:8000/system/show",
+            f"{SERVER_URL}/system/show",
             method="POST",
             data=b"",
         )
@@ -81,7 +83,8 @@ DATA_DIR = get_data_dir()
 # Load the tray icon (bundled read-only asset)
 icon_path = os.path.join(DATA_DIR, "assets", "icon.png")
 if os.path.exists(icon_path):
-    icon_image = Image.open(icon_path)
+    with Image.open(icon_path) as source_icon:
+        icon_image = source_icon.copy()
 else:
     # Fallback if image not found
     def create_image(width, height, color1, color2):
@@ -105,11 +108,13 @@ class Api:
         if not self._window:
             return False
 
-        file_types = ('Text files (*.txt)', 'SRT files (*.srt)', 'All files (*.*)')
-
-        save_ext = ".txt"
-        if default_filename.endswith(".srt"):
-            save_ext = ".srt"
+        file_types = (
+            'Text files (*.txt)',
+            'SRT subtitles (*.srt)',
+            'WebVTT subtitles (*.vtt)',
+            'JSON files (*.json)',
+            'All files (*.*)',
+        )
 
         try:
             dialog_type = webview.FileDialog.SAVE
@@ -123,8 +128,8 @@ class Api:
             file_types=file_types
         )
 
-        if result and (isinstance(result, tuple) or isinstance(result, list)):
-            file_path = result[0]
+        if result:
+            file_path = result[0] if isinstance(result, (tuple, list)) else result
             try:
                 with open(file_path, "w", encoding="utf-8") as f:
                     f.write(content)
@@ -140,6 +145,23 @@ def start_server():
     uvicorn.run(fastapi_app, host="127.0.0.1", port=8000, log_level="error")
 
 
+def wait_for_server(timeout: float = 15.0) -> bool:
+    """Wait until our API responds, rather than opening a blank WebView."""
+    import json
+    import urllib.request
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"{SERVER_URL}/system/version", timeout=1) as response:
+                payload = json.loads(response.read())
+            if isinstance(payload.get("version"), str):
+                return True
+        except Exception:
+            time.sleep(0.15)
+    return False
+
+
 def poll_show_window(window):
     """
     Polls /system/show-pending every 2 seconds.
@@ -153,7 +175,7 @@ def poll_show_window(window):
         time.sleep(2)
         try:
             resp = urllib.request.urlopen(
-                "http://127.0.0.1:8000/system/show-pending",
+                f"{SERVER_URL}/system/show-pending",
                 timeout=2,
             )
             data = json.loads(resp.read())
@@ -168,10 +190,29 @@ def poll_show_window(window):
             pass
 
 
+def run_packaged_health_check() -> int:
+    """Non-GUI smoke check used after building the frozen application."""
+    required_files = (
+        os.path.join(DATA_DIR, "assets", "icon.png"),
+        os.path.join(DATA_DIR, "frontend", "out", "index.html"),
+    )
+    if not all(os.path.isfile(path) for path in required_files):
+        return 1
+    try:
+        import ctranslate2  # noqa: F401
+        import faster_whisper  # noqa: F401
+    except Exception:
+        return 1
+    return 0
+
+
 if __name__ == '__main__':
     # REQUIRED for PyInstaller + multiprocessing on Windows.
     # Must be called immediately at the top of __main__.
     multiprocessing.freeze_support()
+
+    if "--health-check" in sys.argv:
+        sys.exit(run_packaged_health_check())
 
     # --- Single-instance gate ---
     if not _try_acquire_mutex():
@@ -179,20 +220,29 @@ if __name__ == '__main__':
         # _signal_existing_instance calls sys.exit(0), but just in case:
         sys.exit(0)
 
-    frontend_out = os.path.join(BASE_DIR, "frontend", "out")
+    frontend_out = os.path.join(DATA_DIR, "frontend", "out")
     if not os.path.exists(frontend_out):
         print("WARNING: 'frontend/out' directory not found.")
         print("Please build the frontend first by running 'npm run build' inside the 'frontend' folder.")
 
     server_thread = threading.Thread(target=start_server, daemon=True)
     server_thread.start()
-    time.sleep(1)
+    if not wait_for_server():
+        message = (
+            "AI Transcriber could not start its local server on port 8000.\n\n"
+            "Close the application using that port and try again."
+        )
+        try:
+            ctypes.windll.user32.MessageBoxW(0, message, "AI Transcriber", 0x10)
+        except Exception:
+            print(message)
+        sys.exit(1)
 
     api = Api()
 
     window = webview.create_window(
         title="AI Transcriber",
-        url=f"http://127.0.0.1:8000/?_t={time.time()}",
+        url=f"{FRONTEND_URL}/?_t={time.time()}",
         js_api=api,
         width=1200,
         height=800,

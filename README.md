@@ -19,18 +19,19 @@
 
 ## About
 
-AI Transcriber is a desktop application that transcribes audio files **entirely on your machine** — no internet connection or cloud API required. It uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2) for high-performance inference with optional CUDA GPU acceleration.
+AI Transcriber is a desktop application that transcribes audio and video files **entirely on your machine**. Once a Whisper model has been downloaded, transcription requires no internet connection or cloud API. It uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2) for high-performance inference with optional CUDA GPU acceleration.
 
 ### Key Features
 
-- 🔒 **Fully offline** — your audio never leaves your computer
+- 🔒 **Local-first** — your media never leaves your computer
 - ⚡ **GPU-accelerated** — CUDA support for fast transcription
 - 🎛️ **Model Manager** — download, switch, and delete Whisper models from the UI
 - 📂 **Multi-file queue** — drag & drop multiple files, process them sequentially
 - ✏️ **Built-in editor** — review and edit transcription results before saving
 - 🔔 **System tray** — runs in background, notifies on completion
-- 📤 **Export formats** — save as `.txt` or `.srt` (subtitles)
-- 🗣️ **Speaker diarization** — optional, with a Hugging Face token
+- 💾 **Persistent transcript history** — completed transcripts and edits are stored in local app data
+- 📤 **Export formats** — save as `.txt`, `.srt`, `.vtt`, or `.json`
+- 🗣️ **Speaker diarization** — optional when running from source with the diarization dependencies
 
 ---
 
@@ -38,20 +39,15 @@ AI Transcriber is a desktop application that transcribes audio files **entirely 
 
 ### Download
 
-Go to the [Releases page](https://github.com/Bonan01/ai-transcriber/releases) and download the archive that matches your hardware:
+Go to the [Releases page](https://github.com/Bonan01/ai-transcriber/releases) and download the latest `AiTranscriber_v*.zip`. A release built with the optional NVIDIA runtime supports CUDA; otherwise the same application falls back to CPU.
 
-| Archive | Size | Description |
-|---------|------|-------------|
-| `AiTranscriber_v*_CUDA.zip` | ~630 MB | **Recommended** if you have an NVIDIA GPU — includes CUDA libraries for fast transcription |
-| `AiTranscriber_v*_CPU.zip` | ~100 MB | Lightweight CPU-only version — works on any Windows 10/11 machine |
-
-> **Note:** Whisper models are **not included** in the download. The app will prompt you to download one (~150–1500 MB depending on model size) on first launch via the built-in Model Manager.
+> **Note:** Whisper models are **not included** in the download. Download one (~75–3100 MB depending on model size) from the Models section in Settings.
 
 ### Getting Started
 
 1. Extract the archive to any folder
 2. Run `AiTranscriber_vX.Y.Z.exe`
-3. Go to the **Model Manager** tab and download a Whisper model (e.g. `small` or `medium`)
+3. Open **Settings → Models** and download a Whisper model (for example `small` or `medium`)
 4. Drop an audio file and transcribe!
 
 ---
@@ -63,7 +59,7 @@ Go to the [Releases page](https://github.com/Bonan01/ai-transcriber/releases) an
 | Tool | Version |
 |------|---------|
 | Python | 3.10+ |
-| Node.js | 18+ |
+| Node.js | 20.9+ |
 | Git | any |
 
 ### Setup
@@ -81,7 +77,19 @@ pip install -r ..\requirements.txt
 
 # Frontend
 cd ..\frontend
-npm install
+npm ci
+```
+
+Optional speaker diarization is intentionally excluded from the standard desktop archive because PyTorch adds several gigabytes. For a source installation:
+
+```bash
+pip install -r ..\requirements-diarization.txt
+```
+
+For a CUDA-capable source environment or CUDA release build:
+
+```bash
+pip install -r ..\requirements-cuda.txt
 ```
 
 ### Running Locally
@@ -91,13 +99,18 @@ npm install
 cd frontend
 npm run dev
 
-# Terminal 2 — Desktop app
+# Terminal 2 — Desktop app using the dev frontend
+$env:AITRANSCRIBER_FRONTEND_URL="http://127.0.0.1:3000"
 python app.py
 ```
 
 ### Building for Production
 
 Build a standalone `.exe` using the included scripts:
+
+```powershell
+backend\venv\Scripts\python -m pip install -r requirements-build.txt
+```
 
 ```powershell
 # Option A — Full build (frontend + exe)
@@ -123,7 +136,8 @@ app.py (entry point)
     ├── Next.js static frontend (served from frontend/out/)
     ├── /upload, /ws → transcription (multiprocessing + faster-whisper)
     ├── /models      → model management
-    └── /system      → version, CUDA status
+    ├── /history     → persistent local transcript history
+    └── /system      → version and capability status
 ```
 
 ---
