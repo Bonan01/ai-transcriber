@@ -42,6 +42,30 @@ class ApiTests(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 403)
 
+    def test_documented_dev_origin_is_allowed(self):
+        with TestClient(app) as client:
+            response = client.options(
+                "/history",
+                headers={
+                    "host": "127.0.0.1",
+                    "origin": "http://127.0.0.1:3000",
+                    "access-control-request-method": "PUT",
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers.get("access-control-allow-origin"), "http://127.0.0.1:3000")
+
+    def test_speaker_recognition_requires_token(self):
+        with TestClient(app) as client:
+            response = client.post(
+                "/upload",
+                headers=LOCAL_WRITE_HEADERS,
+                data={"client_id": "speaker-token-test", "diarization_enabled": "true"},
+                files={"file": ("meeting.wav", b"not-empty", "audio/wav")},
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("Hugging Face token", response.json()["detail"])
+
 
 class ModelTests(unittest.TestCase):
     def test_incomplete_model_is_not_marked_complete(self):
@@ -83,6 +107,29 @@ class ProgressStateTests(unittest.TestCase):
         self.assertEqual(message["filename"], "meeting.mp4")
         self.assertEqual(message["result"]["text"], " hello")
         self.assertEqual(len(message["result"]["segments"]), 1)
+
+
+class SpeakerAssignmentTests(unittest.TestCase):
+    def test_speakers_are_named_by_first_appearance_and_overlap(self):
+        segments = [
+            {"start": 0.0, "end": 2.0, "text": "hello"},
+            {"start": 2.0, "end": 4.0, "text": "hi"},
+            {"start": 4.0, "end": 5.0, "text": "again"},
+        ]
+        turns = [
+            (2.0, 4.0, "SPEAKER_07"),
+            (0.0, 2.0, "SPEAKER_12"),
+            (4.0, 5.0, "SPEAKER_12"),
+        ]
+
+        transcription.assign_friendly_speakers(segments, turns)
+
+        self.assertEqual([segment["speaker"] for segment in segments], ["Speaker 1", "Speaker 2", "Speaker 1"])
+
+    def test_nearest_turn_covers_small_timestamp_gaps(self):
+        segments = [{"start": 1.0, "end": 1.2, "text": "gap"}]
+        transcription.assign_friendly_speakers(segments, [(0.0, 0.9, "A"), (2.0, 3.0, "B")])
+        self.assertEqual(segments[0]["speaker"], "Speaker 1")
 
 
 def tearDownModule():

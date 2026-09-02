@@ -80,11 +80,16 @@ cd ..\frontend
 npm ci
 ```
 
-Optional speaker diarization is intentionally excluded from the standard desktop archive because PyTorch adds several gigabytes. For a source installation:
+Speaker recognition is included in full desktop builds. For a source installation, add its runtime separately:
 
 ```bash
 pip install -r ..\requirements-diarization.txt
 ```
+
+Enable **Recognize speakers** in Settings, accept the access conditions for
+`pyannote/speaker-diarization-community-1`, and paste a Hugging Face access
+token. The model is downloaded on first use and then reused from the local app
+cache. The token is kept only for the current app session.
 
 For a CUDA-capable source environment or CUDA release build:
 

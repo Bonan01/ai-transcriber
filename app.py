@@ -99,9 +99,31 @@ else:
 class Api:
     def __init__(self):
         self._window = None
+        self._maximized = False
 
     def set_window(self, window):
         self._window = window
+
+    def minimize_window(self):
+        if self._window:
+            self._window.minimize()
+        return True
+
+    def toggle_maximize_window(self):
+        if not self._window:
+            return False
+        if self._maximized:
+            self._window.restore()
+        else:
+            self._window.maximize()
+        self._maximized = not self._maximized
+        return self._maximized
+
+    def close_window(self):
+        """Match the old native close button: keep the app running in the tray."""
+        if self._window:
+            self._window.hide()
+        return True
 
     def save_file(self, content, default_filename):
         """Called from Javascript to save a file natively"""
@@ -201,6 +223,8 @@ def run_packaged_health_check() -> int:
     try:
         import ctranslate2  # noqa: F401
         import faster_whisper  # noqa: F401
+        import pyannote.audio  # noqa: F401
+        import torch  # noqa: F401
     except Exception:
         return 1
     return 0
@@ -247,7 +271,10 @@ if __name__ == '__main__':
         width=1200,
         height=800,
         min_size=(900, 600),
-        background_color="#050505"
+        background_color="#050505",
+        frameless=True,
+        easy_drag=False,
+        shadow=True,
     )
 
     api.set_window(window)

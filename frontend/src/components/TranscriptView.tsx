@@ -5,22 +5,20 @@ import { Icon } from "./icons";
 import { QueuedFile, isActiveStatus, Segment } from "@/lib/types";
 import { formatTime } from "@/lib/formatTime";
 
-declare global {
-  interface Window {
-    pywebview?: { api: { save_file: (content: string, filename: string) => Promise<boolean> } };
-  }
-}
-
 interface Props {
   file: QueuedFile | undefined;
-  onUpdateBlock: (localId: string, index: number, text: string) => void;
-  onUpdateFullText: (localId: string, text: string) => void;
-  onRenameSpeaker: (localId: string, oldName: string, newName: string) => void;
+  onSaveEdits: (localId: string, resultText: string, segments: Segment[]) => void;
 }
 
 const playbackCache = new Map<string, number>();
 
-export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRenameSpeaker }: Props) {
+function segmentsToText(segments: Segment[]): string {
+  return segments
+    .map(segment => `${segment.speaker ? `[${segment.speaker}]: ` : ""}${segment.text.trim()}`)
+    .join("\n\n");
+}
+
+export function TranscriptView({ file, onSaveEdits }: Props) {
   const [exportOpen, setExportOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
@@ -32,10 +30,33 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
   const [audioDuration, setAudioDuration] = useState(0);
   const [audioVolume, setAudioVolume] = useState(1);
   const [audioMuted, setAudioMuted] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [draftSegments, setDraftSegments] = useState<Segment[]>([]);
+  const [draftText, setDraftText] = useState("");
   const showPlayer = audioUrl !== null;
   const exportRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+
+  const beginEditing = () => {
+    if (!file || isActiveStatus(file.status)) return;
+    setDraftSegments(file.segments.map(segment => ({ ...segment })));
+    setDraftText(file.resultText);
+    setEditMode(true);
+  };
+
+  const discardEdits = () => {
+    setDraftSegments([]);
+    setDraftText("");
+    setEditMode(false);
+  };
+
+  const saveEdits = () => {
+    if (!file) return;
+    const resultText = draftSegments.length > 0 ? segmentsToText(draftSegments) : draftText;
+    onSaveEdits(file.localId, resultText, draftSegments);
+    setEditMode(false);
+  };
 
   // Close export dropdown on outside click
   useEffect(() => {
@@ -185,6 +206,11 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
   };
 
   const isActive = isActiveStatus(file.status);
+  const visibleSegments = editMode ? draftSegments : file.segments;
+  const hasUnsavedChanges = editMode && (
+    JSON.stringify(draftSegments) !== JSON.stringify(file.segments)
+    || (file.segments.length === 0 && draftText !== file.resultText)
+  );
   const durationStr = file.duration ? formatTime(file.duration) : file.segments.length > 0 ? formatTime(file.segments[file.segments.length - 1].end) : "—:—";
 
   // Stats
@@ -197,7 +223,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
   const searchLower = searchQuery.toLowerCase().trim();
   const matchIndices = new Set<number>();
   if (searchLower) {
-    file.segments.forEach((seg, i) => {
+    visibleSegments.forEach((seg, i) => {
       if (seg.text.toLowerCase().includes(searchLower) || seg.speaker?.toLowerCase().includes(searchLower)) {
         matchIndices.add(i);
       }
@@ -239,7 +265,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
             <Icon name="file-doc" size={12}/>
             <span>Transcription</span>
             <span className="opacity-40">/</span>
-            <span style={{color:'var(--text-dim)'}}>{isActive ? file.message : 'ready to edit'}</span>
+            <span style={{color:'var(--text-dim)'}}>{isActive ? file.message : editMode ? 'editing' : 'ready'}</span>
           </div>
           <h1 className="text-[22px] font-semibold tracking-tight truncate" title={file.file.name}>{file.file.name}</h1>
           <div className="flex items-center gap-2 mt-2 text-[12.5px] mono flex-wrap" style={{color:'var(--text-dim)'}}>
@@ -269,6 +295,45 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
 
         {/* Toolbar */}
         <div className="flex items-center gap-2 shrink-0">
+          {file.status === 'done' && (
+            <>
+              <button
+                onClick={() => {
+                  if (!editMode) beginEditing();
+                  else if (!hasUnsavedChanges) discardEdits();
+                }}
+                className="h-9 px-3.5 rounded-lg text-[13.5px] font-medium flex items-center gap-2 transition hover:bg-[var(--bg-3)]"
+                style={{
+                  border:'1px solid var(--line)',
+                  background: editMode ? 'color-mix(in oklch, var(--accent) 12%, var(--bg-2))' : 'var(--bg-2)',
+                  color: editMode ? 'var(--accent)' : 'var(--text-dim)',
+                }}
+                data-tip={editMode ? (hasUnsavedChanges ? 'Save or cancel your changes' : 'Exit editing') : 'Edit transcript'}
+              >
+                <Icon name="edit" size={13}/>
+                {editMode ? 'Editing' : 'Edit'}
+              </button>
+              {hasUnsavedChanges && (
+                <>
+                  <button
+                    onClick={discardEdits}
+                    className="h-9 px-3 rounded-lg text-[13px] font-medium transition hover:bg-[var(--bg-3)]"
+                    style={{border:'1px solid var(--line)', background:'var(--bg-2)', color:'var(--text-dim)'}}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={saveEdits}
+                    className="h-9 px-3.5 rounded-lg text-[13px] font-medium flex items-center gap-2 transition hover:brightness-110"
+                    style={{background:'var(--accent)', color:'#fff'}}
+                  >
+                    <Icon name="check" size={13}/>
+                    Save
+                  </button>
+                </>
+              )}
+            </>
+          )}
           {/* Search toggle */}
           <button
             onClick={toggleSearch}
@@ -284,7 +349,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
           </button>
 
           {/* Export */}
-          {file.status === 'done' && (
+          {file.status === 'done' && !editMode && (
             <div ref={exportRef} className="relative">
               <button
                 onClick={() => setExportOpen(o => !o)}
@@ -390,19 +455,19 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
       {/* Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 custom-scrollbar">
         <div className="max-w-[820px] mx-auto flex flex-col gap-3">
-          {file.segments.length > 0 ? (
+          {visibleSegments.length > 0 ? (
             <>
-              {file.segments.map((b, i) => {
+              {visibleSegments.map((b, i) => {
                 const isMatch = searchLower ? matchIndices.has(i) : true;
                 const isDimmed = searchLower && !isMatch;
                 return (
                   <div key={i} className="fade-up" style={{animationDelay: (Math.min(i, 20) * 40) + 'ms', opacity: isDimmed ? 0.25 : 1, transition: 'opacity .2s'}}>
                     <SpeakerBlock
                       block={b}
-                      onChange={(t) => onUpdateBlock(file.localId, i, t)}
-                      onRenameSpeaker={(oldN, newN) => onRenameSpeaker(file.localId, oldN, newN)}
+                      onChange={(text) => setDraftSegments(previous => previous.map((segment, index) => index === i ? { ...segment, text } : segment))}
+                      onRenameSpeaker={(oldName, newName) => setDraftSegments(previous => previous.map(segment => segment.speaker === oldName ? { ...segment, speaker: newName } : segment))}
                       onSeek={seekTo}
-                      readOnly={isActive}
+                      editMode={editMode && !isActive}
                       searchQuery={searchLower}
                       isActiveSegment={audioTime >= b.start && audioTime < b.end}
                       isPlaying={audioPlaying}
@@ -416,8 +481,8 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
             </>
           ) : (
             <textarea
-              value={file.resultText}
-              onChange={e => onUpdateFullText(file.localId, e.target.value)}
+              value={editMode ? draftText : file.resultText}
+              onChange={e => setDraftText(e.target.value)}
               placeholder={
                 isActive
                   ? "Transcription will appear here..."
@@ -425,7 +490,7 @@ export function TranscriptView({ file, onUpdateBlock, onUpdateFullText, onRename
               }
               className="flex-1 w-full min-h-[400px] bg-transparent resize-none outline-none text-base leading-relaxed"
               style={{color:'var(--text)'}}
-              readOnly={isActive}
+              readOnly={!editMode || isActive}
             />
           )}
         </div>
@@ -455,20 +520,18 @@ function speakerColor(speakerLabel?: string) {
   return palette[Math.abs(hash) % palette.length];
 }
 
-function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, searchQuery, isActiveSegment, isPlaying }: {
+function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, editMode, searchQuery, isActiveSegment, isPlaying }: {
   block: Segment;
   onChange: (t: string) => void;
   onRenameSpeaker: (oldName: string, newName: string) => void;
   onSeek: (time: number) => void;
-  readOnly: boolean;
+  editMode: boolean;
   searchQuery: string;
   isActiveSegment: boolean;
   isPlaying: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
   const [renamingMode, setRenamingMode] = useState(false);
   const [renameValue, setRenameValue] = useState(block.speaker ?? "");
-  const taRef = useRef<HTMLTextAreaElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
   const blockRef = useRef<HTMLDivElement>(null);
 
@@ -479,14 +542,6 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, sear
   }, [isActiveSegment, isPlaying]);
 
   useEffect(() => {
-    if (editing && taRef.current) {
-      taRef.current.focus();
-      taRef.current.style.height = 'auto';
-      taRef.current.style.height = taRef.current.scrollHeight + 'px';
-    }
-  }, [editing]);
-
-  useEffect(() => {
     if (renamingMode) setTimeout(() => renameRef.current?.focus(), 30);
   }, [renamingMode]);
 
@@ -494,7 +549,9 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, sear
   const timeStr = formatTime(block.start);
 
   const submitRename = () => {
-    if (block.speaker) onRenameSpeaker(block.speaker, renameValue);
+    const trimmed = renameValue.trim();
+    if (block.speaker && trimmed) onRenameSpeaker(block.speaker, trimmed);
+    else setRenameValue(block.speaker ?? "");
     setRenamingMode(false);
   };
 
@@ -528,10 +585,10 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, sear
             />
           ) : (
             <span
-              className={`text-[13.5px] font-semibold ${block.speaker && !readOnly ? 'cursor-pointer hover:underline' : ''}`}
+              className={`text-[13.5px] font-semibold ${block.speaker && editMode ? 'cursor-pointer hover:underline' : ''}`}
               style={{color: block.speaker ? color : 'var(--text-dim)'}}
-              onClick={() => { if (block.speaker && !readOnly) { setRenameValue(block.speaker); setRenamingMode(true); } }}
-              title={block.speaker ? 'Click to rename speaker' : undefined}
+              onClick={() => { if (block.speaker && editMode) { setRenameValue(block.speaker); setRenamingMode(true); } }}
+              title={block.speaker && editMode ? 'Click to rename speaker' : undefined}
             >
               {block.speaker || "Segment"}
             </span>
@@ -551,34 +608,22 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, readOnly, sear
             <span className="eq ml-1"><span/><span/><span/><span/></span>
           )}
         </div>
-        {!readOnly && !renamingMode && (
-          <button
-            onClick={() => setEditing(e => !e)}
-            className={`w-6 h-6 rounded-md flex items-center justify-center transition hover:bg-[var(--bg-3)] ${editing ? 'opacity-100 bg-[var(--bg-3)]' : 'opacity-0 group-hover:opacity-100'}`}
-            style={{color:'var(--text-dim)'}}
-            data-tip={editing ? 'Done' : 'Edit'}
-          >
-            <Icon name={editing ? 'check' : 'edit'} size={12}/>
-          </button>
-        )}
+        {editMode && !renamingMode && <span className="text-[11px] mono" style={{color:'var(--text-mut)'}}>editable</span>}
       </div>
-      {editing ? (
+      {editMode ? (
         <textarea
-          ref={taRef}
           value={block.text}
           onChange={(e) => {
             onChange(e.target.value);
             e.target.style.height='auto';
             e.target.style.height=e.target.scrollHeight+'px';
           }}
-          onBlur={() => setEditing(false)}
-          className="w-full bg-transparent text-[15px] leading-[1.65] resize-none outline-none"
-          style={{color:'var(--text)'}}
+          className="w-full min-h-[72px] px-3 py-2 rounded-lg text-[15px] leading-[1.65] resize-y outline-none"
+          style={{color:'var(--text)', background:'var(--bg-1)', border:'1px solid var(--line-2)'}}
         />
       ) : (
         <p
-          onClick={() => { if (!readOnly) setEditing(true); }}
-          className={`text-[15px] leading-[1.65] ${readOnly ? '' : 'cursor-text'}`}
+          className="text-[15px] leading-[1.65]"
           style={{color:'var(--text)', textWrap:'pretty'} as React.CSSProperties}
         >
           {highlightText(block.text, searchQuery)}

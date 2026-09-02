@@ -11,7 +11,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 import os
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs
 
 # Project root (where this .spec file lives)
 ROOT = os.path.abspath('.')
@@ -42,12 +42,28 @@ webview_datas = collect_data_files('webview')
 # pystray/plyer may need some data files
 pystray_datas = collect_data_files('pystray')
 
+# pyannote discovers parts of its pipeline dynamically, while TorchCodec ships
+# native media libraries as package data. Collect both explicitly for the full
+# desktop build.
+diarization_datas = []
+diarization_binaries = []
+diarization_hidden_imports = []
+for package in ('pyannote.audio', 'torchcodec'):
+    try:
+        package_datas, package_binaries, package_hidden = collect_all(package)
+        diarization_datas += package_datas
+        diarization_binaries += package_binaries
+        diarization_hidden_imports += package_hidden
+    except Exception:
+        pass
+
 all_datas = (
     frontend_datas
     + assets_datas
     + fw_datas
     + webview_datas
     + pystray_datas
+    + diarization_datas
 )
 
 # ── Collect native binaries ─────────────────────────────────────────────────
@@ -122,30 +138,23 @@ hidden_imports = [
     'websockets',
     'websockets.legacy',
     'websockets.legacy.server',
-]
+] + diarization_hidden_imports
 
 # ── Analysis ────────────────────────────────────────────────────────────────
 
 a = Analysis(
     ['app.py'],
     pathex=[ROOT],
-    binaries=ct2_binaries + cuda_binaries,
+    binaries=ct2_binaries + cuda_binaries + diarization_binaries,
     datas=all_datas,
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        # These are large optional deps — exclude to keep size manageable.
-        # Source users can install them separately if they want diarization.
-        'torch',
-        'torchaudio',
-        'pyannote',
-        'pyannote.audio',
-        'matplotlib',
+        # Interactive development tools are not needed at runtime.
         'IPython',
         'notebook',
-        'scipy',
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

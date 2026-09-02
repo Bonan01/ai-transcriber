@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.1] - 2026-09-02
+
+> Experimental preview. Speaker recognition may be slower and less accurate on overlapping voices or noisy recordings.
+
+### Added
+- Added opt-in speaker recognition with friendly `Speaker 1`, `Speaker 2`, ... labels using pyannote Community-1.
+- Added an explicit transcript edit mode with deferred Save and Cancel actions.
+- Added a dark frameless desktop title bar with minimize, maximize, and tray controls.
+
 ### Fixed
 - Kept `frontend/src/lib` under version control so clean clones can build.
 - Preserved active transcription state across progress events and WebSocket reconnects.
@@ -19,10 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed build-time Google Fonts downloads and corrected the required Node.js version.
 - Added server readiness checks and corrected packaged frontend and shortcut paths.
 - Normalized subtitle timestamp rounding so SRT/VTT milliseconds never overflow.
+- Allowed the documented `127.0.0.1:3000` frontend development origin.
 
 ### Changed
 - TXT/JSON content and word counts now stay synchronized after segment or speaker edits.
-- Optional diarization dependencies are documented separately in `requirements-diarization.txt`.
+- Full desktop builds now include the speaker-recognition runtime; source installs can add it through `requirements-diarization.txt`.
 
 ## [1.0.0] - 2026-05-12
 

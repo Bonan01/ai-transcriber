@@ -53,6 +53,8 @@ export const Icon = ({ name, size = 16, className = '', strokeWidth = 1.75 }: { 
     case 'info':         return (<svg {...p}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>);
     case 'close-circle': return (<svg {...p}><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>);
     case 'filter':       return (<svg {...p}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>);
+    case 'window-minimize': return (<svg {...p}><path d="M5 12h14"/></svg>);
+    case 'window-maximize': return (<svg {...p}><rect x="5" y="5" width="14" height="14" rx="1"/></svg>);
     default: return null;
   }
 };

@@ -59,4 +59,19 @@ os.makedirs(MODELS_DIR, exist_ok=True)
 
 HISTORY_FILE = os.path.join(LOCAL_STATE_DIR, "transcripts.json")
 
+# Hugging Face and pyannote keep the diarization model here so the desktop app
+# does not depend on a writable installation directory. After the first model
+# download, speaker recognition can run from this local cache.
+DIARIZATION_MODELS_DIR = os.path.join(LOCAL_STATE_DIR, "diarization-models")
+os.makedirs(DIARIZATION_MODELS_DIR, exist_ok=True)
+
+MATPLOTLIB_CONFIG_DIR = os.path.join(LOCAL_STATE_DIR, "matplotlib")
+os.makedirs(MATPLOTLIB_CONFIG_DIR, exist_ok=True)
+
+# Keep all optional diarization state local and disable pyannote metrics before
+# any of its modules can be imported (including during a packaged health check).
+os.environ.setdefault("HF_HOME", DIARIZATION_MODELS_DIR)
+os.environ.setdefault("MPLCONFIGDIR", MATPLOTLIB_CONFIG_DIR)
+os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "0")
+
 WORKER_TIMEOUT = 3600  # 1 hour

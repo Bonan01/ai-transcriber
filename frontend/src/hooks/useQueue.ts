@@ -12,12 +12,6 @@ import { api, UploadPayload } from "@/lib/api";
 
 const LEGACY_PERSIST_KEY = "ai_transcriber_results";
 
-function segmentsToText(segments: Segment[]): string {
-  return segments
-    .map(segment => `${segment.speaker ? `[${segment.speaker}] ` : ""}${segment.text.trim()}`)
-    .join("\n\n");
-}
-
 function serializeResults(files: QueuedFile[]): HistoryRecord[] {
   return files
     .filter(file => file.status === "done" && (file.segments.length > 0 || file.resultText.trim()))
@@ -247,30 +241,12 @@ export function useQueue(clientId: string) {
     } catch { /* keep the server-authoritative state */ }
   }, [isQueuePaused]);
 
-  const updateResultText = useCallback((localId: string, text: string) => {
-    setFilesQueue(previous => previous.map(file => file.localId === localId ? { ...file, resultText: text } : file));
-  }, []);
-
-  const updateSegmentText = useCallback((localId: string, index: number, text: string) => {
-    setFilesQueue(previous => previous.map(file => {
-      if (file.localId !== localId) return file;
-      const segments = file.segments.map((segment, segmentIndex) =>
-        segmentIndex === index ? { ...segment, text } : segment
-      );
-      return { ...file, segments, resultText: segmentsToText(segments) };
-    }));
-  }, []);
-
-  const renameSpeaker = useCallback((localId: string, oldName: string, newName: string) => {
-    const trimmed = newName.trim();
-    if (!trimmed || trimmed === oldName) return;
-    setFilesQueue(previous => previous.map(file => {
-      if (file.localId !== localId) return file;
-      const segments = file.segments.map(segment =>
-        segment.speaker === oldName ? { ...segment, speaker: trimmed } : segment
-      );
-      return { ...file, segments, resultText: segmentsToText(segments) };
-    }));
+  const saveTranscriptEdits = useCallback((localId: string, resultText: string, segments: Segment[]) => {
+    setFilesQueue(previous => previous.map(file =>
+      file.localId === localId
+        ? { ...file, resultText, segments: segments.map(segment => ({ ...segment })) }
+        : file
+    ));
   }, []);
 
   const hasIdleFiles = filesQueue.some(file => file.status === "idle" || file.status === "error");
@@ -291,8 +267,6 @@ export function useQueue(clientId: string) {
     cancelOrRemove,
     clearQueue,
     togglePause,
-    updateResultText,
-    updateSegmentText,
-    renameSpeaker,
+    saveTranscriptEdits,
   };
 }

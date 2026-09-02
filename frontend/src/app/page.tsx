@@ -11,6 +11,19 @@ import { TranscriptView } from "@/components/TranscriptView";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { Icon } from "@/components/icons";
 
+declare global {
+  interface Window {
+    pywebview?: {
+      api: {
+        save_file: (content: string, filename: string) => Promise<boolean>;
+        minimize_window: () => Promise<boolean>;
+        toggle_maximize_window: () => Promise<boolean>;
+        close_window: () => Promise<boolean>;
+      };
+    };
+  }
+}
+
 function getClientId(): string {
   const key = "ai_transcriber_client_id";
   try {
@@ -33,7 +46,11 @@ export default function Home() {
 
   useWebSocket(clientId, queue.applyProgress);
 
-  const handleTranscribeAll = () =>
+  const handleTranscribeAll = () => {
+    if (settings.diarizationEnabled && !settings.hfToken.trim()) {
+      setShowSettings(true);
+      return;
+    }
     queue.transcribeAll({
       modelSize: settings.modelSize,
       language: settings.language,
@@ -44,7 +61,13 @@ export default function Home() {
       numWorkers: settings.numWorkers,
       vadFilter: settings.vadFilter,
       vadThreshold: settings.vadThreshold,
+      diarizationEnabled: settings.diarizationEnabled,
     });
+  };
+
+  const callWindowApi = (action: "minimize_window" | "toggle_maximize_window" | "close_window") => {
+    void window.pywebview?.api[action]();
+  };
 
   // ─── Global keyboard shortcuts ────────────────────────────────────────
   useEffect(() => {
@@ -83,7 +106,11 @@ export default function Home() {
     <ErrorBoundary>
       <div className="h-screen w-full flex flex-col relative overflow-hidden text-[var(--text)] bg-[var(--bg)]">
         {/* Top bar */}
-        <header className="relative z-10 flex items-center justify-between px-6 py-4 border-b shrink-0" style={{borderColor:'var(--line)'}}>
+        <header
+          className="pywebview-drag-region relative z-10 flex items-center justify-between pl-6 pr-2 py-3 border-b shrink-0 select-none"
+          style={{borderColor:'var(--line)'}}
+          onDoubleClick={() => callWindowApi("toggle_maximize_window")}
+        >
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl flex items-center justify-center"
                  style={{
@@ -104,7 +131,7 @@ export default function Home() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
             {/* Keyboard shortcut hint */}
             <div className="hidden md:flex items-center gap-1 text-[12px] mono mr-2" style={{color:'var(--text-mut)'}}>
               <span className="kbd">↵</span> start
@@ -119,6 +146,33 @@ export default function Home() {
             >
               <Icon name="settings" size={18} />
             </button>
+            <div className="h-6 w-px mx-1" style={{background:'var(--line)'}}/>
+            <div className="flex items-center gap-0.5">
+              <button
+                onClick={() => callWindowApi("minimize_window")}
+                className="window-control"
+                aria-label="Minimize window"
+                data-tip="Minimize"
+              >
+                <Icon name="window-minimize" size={15}/>
+              </button>
+              <button
+                onClick={() => callWindowApi("toggle_maximize_window")}
+                className="window-control"
+                aria-label="Maximize or restore window"
+                data-tip="Maximize"
+              >
+                <Icon name="window-maximize" size={13}/>
+              </button>
+              <button
+                onClick={() => callWindowApi("close_window")}
+                className="window-control window-control-close"
+                aria-label="Hide window to tray"
+                data-tip="Hide to tray"
+              >
+                <Icon name="x" size={15}/>
+              </button>
+            </div>
           </div>
         </header>
 
@@ -144,9 +198,7 @@ export default function Home() {
             <TranscriptView
               key={queue.selectedFile?.localId ?? 'no-file'}
               file={queue.selectedFile}
-              onUpdateBlock={queue.updateSegmentText}
-              onUpdateFullText={queue.updateResultText}
-              onRenameSpeaker={queue.renameSpeaker}
+              onSaveEdits={queue.saveTranscriptEdits}
             />
           </main>
         </div>

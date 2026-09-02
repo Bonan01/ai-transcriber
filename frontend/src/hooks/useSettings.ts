@@ -51,15 +51,16 @@ export function useSettings() {
   const [accent,        setAccent]        = useState<AccentColor>(VALID_ACCENTS.includes(saved.accent as AccentColor) ? saved.accent as AccentColor : "blue");
   const [vadFilter,     setVadFilter]     = useState<boolean>(  isBool(saved.vadFilter)   ? saved.vadFilter    : true);
   const [vadThreshold,  setVadThreshold]  = useState<number>(   isNum(saved.vadThreshold) ? saved.vadThreshold : 0.5);
+  const [diarizationEnabled, setDiarizationEnabled] = useState<boolean>(isBool(saved.diarizationEnabled) ? saved.diarizationEnabled : false);
 
   // HF token lives only in sessionStorage (not persisted between browser sessions)
   const [hfToken, setHfToken] = useState<string>(loadHfToken);
 
   // Persist settings (excluding hfToken)
   useEffect(() => {
-    const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold };
+    const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
-  }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold]);
+  }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled]);
 
   // Persist HF token in sessionStorage only
   useEffect(() => {
@@ -106,5 +107,6 @@ export function useSettings() {
     hfToken, setHfToken,
     vadFilter, setVadFilter,
     vadThreshold, setVadThreshold,
+    diarizationEnabled, setDiarizationEnabled,
   };
 }

@@ -18,6 +18,7 @@ interface Props {
   accent: AccentColor; setAccent: (v: AccentColor) => void;
   vadFilter: boolean; setVadFilter: (v: boolean) => void;
   vadThreshold: number; setVadThreshold: (v: number) => void;
+  diarizationEnabled: boolean; setDiarizationEnabled: (v: boolean) => void;
   isVisible: boolean;
   onClose: () => void;
 }
@@ -27,6 +28,7 @@ export function SettingsPanel({
   device, setDevice, computeType, setComputeType, numWorkers, setNumWorkers,
   hfToken, setHfToken, theme, setTheme, accent, setAccent,
   vadFilter, setVadFilter, vadThreshold, setVadThreshold,
+  diarizationEnabled, setDiarizationEnabled,
   isVisible, onClose
 }: Props) {
   const [models, setModels] = useState<ModelInfo[]>([]);
@@ -235,29 +237,51 @@ export function SettingsPanel({
             </div>
           </Section>
 
-          {/* HuggingFace Token */}
-          <Section title="HuggingFace">
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[12.5px] mono" style={{color:'var(--text-dim)'}}>Access Token (for Diarization)</label>
+          {/* Speaker recognition */}
+          <Section title="Speaker Recognition">
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13.5px]" style={{color:'var(--text-dim)'}}>Recognize speakers</div>
+                  <div className="text-[12px] mono mt-0.5" style={{color:'var(--text-mut)'}}>Label voices as Speaker 1, Speaker 2, ...</div>
+                </div>
+                <ToggleSwitch
+                  value={diarizationEnabled}
+                  onChange={setDiarizationEnabled}
+                  disabled={!cudaInfo.has_diarization && !diarizationEnabled}
+                />
+              </div>
+              <label className="text-[12.5px] mono" style={{color:'var(--text-dim)'}}>Hugging Face access token</label>
               <input
                 type="password"
                 value={hfToken}
                 onChange={(e) => setHfToken(e.target.value)}
                 placeholder="hf_••••••••••••••••"
-                disabled={!cudaInfo.has_diarization}
+                disabled={!cudaInfo.has_diarization || !diarizationEnabled}
                 className="w-full h-9 px-3 rounded-md text-[13.5px] mono outline-none transition"
-                style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)', opacity: cudaInfo.has_diarization ? 1 : .55}}
+                style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)', opacity: cudaInfo.has_diarization && diarizationEnabled ? 1 : .55}}
               />
               {!cudaInfo.has_diarization && (
                 <div className="text-[12px] mono px-2 py-1.5 rounded" style={{background:'var(--bg-2)', color:'var(--text-mut)', border:'1px solid var(--line)'}}>
-                  Diarization is not included in the standard build. Install requirements-diarization.txt when running from source.
+                  Speaker recognition components are not installed. Install requirements-diarization.txt or use a full desktop build.
+                </div>
+              )}
+              {cudaInfo.has_diarization && diarizationEnabled && !hfToken.trim() && (
+                <div className="text-[12px] mono px-2 py-1.5 rounded" style={{background:'color-mix(in oklch, var(--accent) 8%, transparent)', color:'var(--text-dim)', border:'1px solid color-mix(in oklch, var(--accent) 20%, transparent)'}}>
+                  A token is required to access the Community-1 speaker model.
                 </div>
               )}
               <div className="flex items-center justify-between">
-                <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer"
-                   className="text-[12.5px] inline-flex items-center gap-1 mt-0.5 hover:underline" style={{color:'var(--accent)'}}>
-                  Get Token <Icon name="external" size={10}/>
-                </a>
+                <div className="flex items-center gap-3">
+                  <a href="https://huggingface.co/pyannote/speaker-diarization-community-1" target="_blank" rel="noreferrer"
+                     className="text-[12.5px] inline-flex items-center gap-1 mt-0.5 hover:underline" style={{color:'var(--accent)'}}>
+                    Model access <Icon name="external" size={10}/>
+                  </a>
+                  <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer"
+                     className="text-[12.5px] inline-flex items-center gap-1 mt-0.5 hover:underline" style={{color:'var(--accent)'}}>
+                    Get token <Icon name="external" size={10}/>
+                  </a>
+                </div>
                 <span className="text-[11.5px] mono flex items-center gap-1" style={{color:'var(--text-mut)'}}>
                   <Icon name="shield" size={10}/> session only
                 </span>
@@ -449,11 +473,12 @@ function SysRow({ k, v, bad }: { k: string, v: string, bad?: boolean }) {
   );
 }
 
-function ToggleSwitch({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
+function ToggleSwitch({ value, onChange, disabled = false }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
     <button
       onClick={() => onChange(!value)}
-      className="relative w-10 h-5 rounded-full transition-colors duration-200 shrink-0"
+      disabled={disabled}
+      className="relative w-10 h-5 rounded-full transition-colors duration-200 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
       style={{
         background: value ? 'var(--accent)' : 'var(--bg-3)',
         border: '1px solid ' + (value ? 'var(--accent)' : 'var(--line)'),

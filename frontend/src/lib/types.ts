@@ -106,6 +106,7 @@ export interface AppSettings {
   accent: AccentColor;
   vadFilter: boolean;
   vadThreshold: number;
+  diarizationEnabled: boolean;
 }
 
 export const KNOWN_MODELS = [

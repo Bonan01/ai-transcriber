@@ -14,6 +14,7 @@ export interface UploadPayload {
   language: string;
   vadFilter: boolean;
   vadThreshold: number;
+  diarizationEnabled: boolean;
 }
 
 async function safeFetch(input: RequestInfo, init?: RequestInit): Promise<Response> {
@@ -43,6 +44,7 @@ export const api = {
     fd.append("num_workers", payload.numWorkers.toString());
     fd.append("vad_filter", payload.vadFilter.toString());
     fd.append("vad_threshold", payload.vadThreshold.toString());
+    fd.append("diarization_enabled", payload.diarizationEnabled.toString());
     if (payload.language !== "auto") {
       fd.append("language", payload.language);
     }

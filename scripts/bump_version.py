@@ -11,6 +11,7 @@ Usage:
     python scripts/bump_version.py minor        # 1.0.0 → 1.1.0
     python scripts/bump_version.py major        # 1.0.0 → 2.0.0
     python scripts/bump_version.py set 2.5.0    # explicit version
+    python scripts/bump_version.py set 2.6.0-beta.1
     python scripts/bump_version.py current      # print current version
 
 Flags:
@@ -30,7 +31,9 @@ PYPROJECT_TOML = os.path.join(PROJECT_ROOT, "pyproject.toml")
 VERSION_PY = os.path.join(PROJECT_ROOT, "backend", "version.py")
 PACKAGE_JSON = os.path.join(PROJECT_ROOT, "frontend", "package.json")
 
-SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+SEMVER_RE = re.compile(
+    r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
+)
 
 
 def read_current_version() -> str:
@@ -162,7 +165,7 @@ def main() -> None:
             sys.exit(1)
         new_version = sys.argv[2]
         if not SEMVER_RE.match(new_version):
-            print(f"Error: '{new_version}' is not valid semver (X.Y.Z)")
+            print(f"Error: '{new_version}' is not valid semver (X.Y.Z or X.Y.Z-prerelease)")
             sys.exit(1)
     elif action in ("patch", "minor", "major"):
         new_version = bump(current, action)

@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from werkzeug.utils import secure_filename
 
-from backend.config import MODELS_DIR, WORKER_TIMEOUT
+from backend.config import DIARIZATION_MODELS_DIR, MODELS_DIR, WORKER_TIMEOUT
 from backend.routers.models import KNOWN_MODELS
 
 
@@ -53,6 +53,41 @@ def reset_runtime_queue() -> None:
 
 def is_allowed_file(filename: str) -> bool:
     return os.path.splitext(filename)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def assign_friendly_speakers(segments: list[dict], speaker_turns: list[tuple[float, float, str]]) -> None:
+    """Assign stable Speaker 1/2 labels by overlap, with a nearest-turn fallback."""
+    ordered_turns = sorted(speaker_turns, key=lambda turn: (turn[0], turn[1]))
+    if not ordered_turns:
+        raise RuntimeError("No speakers were detected in this recording.")
+
+    friendly_names: dict[str, str] = {}
+    for _, _, raw_speaker in ordered_turns:
+        if raw_speaker not in friendly_names:
+            friendly_names[raw_speaker] = f"Speaker {len(friendly_names) + 1}"
+
+    for segment in segments:
+        segment_start = float(segment["start"])
+        segment_end = float(segment["end"])
+        midpoint = (segment_start + segment_end) / 2
+        best_raw_speaker: Optional[str] = None
+        best_overlap = 0.0
+
+        for turn_start, turn_end, raw_speaker in ordered_turns:
+            overlap = max(0.0, min(segment_end, turn_end) - max(segment_start, turn_start))
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_raw_speaker = raw_speaker
+
+        if best_raw_speaker is None:
+            _, _, best_raw_speaker = min(
+                ordered_turns,
+                key=lambda turn: 0.0
+                if turn[0] <= midpoint <= turn[1]
+                else min(abs(midpoint - turn[0]), abs(midpoint - turn[1])),
+            )
+
+        segment["speaker"] = friendly_names[best_raw_speaker]
 
 
 def check_rate_limit(client_id: str) -> bool:
@@ -222,6 +257,7 @@ async def upload_audio(
     device: str = Form("auto"),
     compute_type: str = Form("auto"),
     hf_token: str = Form(""),
+    diarization_enabled: bool = Form(False),
     num_workers: int = Form(1),
     language: Optional[str] = Form(None),
     temperature: float = Form(0.0),
@@ -247,6 +283,12 @@ async def upload_audio(
         raise HTTPException(status_code=400, detail="CPU threads must be between 1 and 32")
     if language and language != "auto" and not LANGUAGE_PATTERN.fullmatch(language):
         raise HTTPException(status_code=400, detail="Invalid language code")
+    hf_token = hf_token.strip()
+    if diarization_enabled and not hf_token:
+        raise HTTPException(
+            status_code=400,
+            detail="A Hugging Face token is required when speaker recognition is enabled.",
+        )
 
     temperature = max(0.0, min(1.0, temperature))
     vad_threshold = max(0.0, min(1.0, vad_threshold))
@@ -283,6 +325,7 @@ async def upload_audio(
             "device": device,
             "compute_type": compute_type,
             "hf_token": hf_token,
+            "diarization_enabled": diarization_enabled,
             "cpu_threads": num_workers,
             "language": language,
             "temperature": temperature,
@@ -355,14 +398,6 @@ async def resume_queue():
 
 def transcribe_worker(task_data, progress_queue, result_queue):
     try:
-        try:
-            import torch
-
-            torch_available = True
-        except ImportError:
-            torch = None
-            torch_available = False
-
         from faster_whisper import WhisperModel
 
         model_size = task_data["model_size"]
@@ -373,6 +408,7 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         cpu_threads = task_data.get("cpu_threads", 1)
         temp_file_path = task_data["temp_file_path"]
         hf_token = task_data.get("hf_token", "")
+        diarization_enabled = task_data.get("diarization_enabled", False)
         vad_filter = task_data.get("vad_filter", True)
         vad_threshold = task_data.get("vad_threshold", 0.5)
 
@@ -382,13 +418,10 @@ def transcribe_worker(task_data, progress_queue, result_queue):
 
         if device == "auto":
             try:
-                if torch_available and torch.cuda.is_available():
-                    device = "cuda"
-                else:
-                    import ctranslate2
+                import ctranslate2
 
-                    ctranslate2.get_supported_compute_types("cuda")
-                    device = "cuda"
+                ctranslate2.get_supported_compute_types("cuda")
+                device = "cuda"
             except Exception:
                 device = "cpu"
 
@@ -463,36 +496,44 @@ def transcribe_worker(task_data, progress_queue, result_queue):
             "duration": duration,
         }
 
-        if hf_token:
+        if diarization_enabled:
             progress_queue.put(
-                {"type": "status", "status": "diarizing", "message": "Running speaker diarization..."}
+                {"type": "status", "status": "diarizing", "message": "Recognizing speakers..."}
             )
             try:
-                if not torch_available:
-                    raise ImportError("torch is not installed")
+                # pyannote telemetry is opt-out. This application is local-first,
+                # so keep it disabled unless the user explicitly configured the
+                # environment otherwise.
+                os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "0")
+                os.environ.setdefault("HF_HOME", DIARIZATION_MODELS_DIR)
+
+                import torch
+                from faster_whisper.audio import decode_audio
                 from pyannote.audio import Pipeline
 
                 pipeline = Pipeline.from_pretrained(
-                    "pyannote/speaker-diarization-3.1",
-                    use_auth_token=hf_token,
+                    "pyannote/speaker-diarization-community-1",
+                    token=hf_token,
+                    cache_dir=DIARIZATION_MODELS_DIR,
                 )
+                if pipeline is None:
+                    raise RuntimeError(
+                        "The diarization model is unavailable. Accept its access conditions on Hugging Face first."
+                    )
                 if device == "cuda" and torch.cuda.is_available():
                     pipeline.to(torch.device("cuda"))
 
-                diarization = pipeline(temp_file_path)
-                speaker_turns = list(diarization.itertracks(yield_label=True))
-                for segment in result["segments"]:
-                    max_overlap = 0.0
-                    best_speaker = "Speaker ?"
-                    for turn, _, speaker in speaker_turns:
-                        overlap = max(
-                            0.0,
-                            min(segment["end"], turn.end) - max(segment["start"], turn.start),
-                        )
-                        if overlap > max_overlap:
-                            max_overlap = overlap
-                            best_speaker = speaker
-                    segment["speaker"] = best_speaker
+                audio = decode_audio(temp_file_path, sampling_rate=16000)
+                waveform = torch.from_numpy(audio).unsqueeze(0)
+                diarization_output = pipeline({"waveform": waveform, "sample_rate": 16000})
+                annotation = getattr(diarization_output, "exclusive_speaker_diarization", None)
+                if annotation is None:
+                    annotation = getattr(diarization_output, "speaker_diarization", diarization_output)
+                speaker_turns = [
+                    (float(turn.start), float(turn.end), str(speaker))
+                    for turn, _, speaker in annotation.itertracks(yield_label=True)
+                ]
+                assign_friendly_speakers(result["segments"], speaker_turns)
 
                 diarized_text: list[str] = []
                 current_speaker = None
@@ -503,11 +544,12 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                     diarized_text.append(segment["text"] + " ")
                 result["text"] = "".join(diarized_text).strip()
             except ImportError:
-                progress_queue.put(
-                    {"type": "info", "message": "Diarization skipped: install the optional diarization dependencies."}
-                )
+                result["warning"] = "Speaker recognition components are not installed."
+                progress_queue.put({"type": "info", "message": result["warning"]})
             except Exception as exc:
-                progress_queue.put({"type": "info", "message": f"Diarization failed: {exc}"})
+                error_text = str(exc).strip() or exc.__class__.__name__
+                result["warning"] = f"Speaker recognition failed: {error_text[:300]}"
+                progress_queue.put({"type": "info", "message": result["warning"]})
 
         result_queue.put({"success": True, "result": result})
     except Exception as exc:
@@ -639,13 +681,14 @@ async def process_queue():
                             },
                         )
                 elif result["success"]:
+                    completion_message = result["result"].get("warning") or "Transcription complete."
                     await send_progress(
                         client_id,
                         {
                             "event": "status",
                             "file_id": file_id,
                             "status": "done",
-                            "message": "Transcription complete.",
+                            "message": completion_message,
                             "result": result["result"],
                         },
                     )
