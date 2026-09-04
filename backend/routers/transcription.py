@@ -16,6 +16,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket,
 from werkzeug.utils import secure_filename
 
 from backend.config import DIARIZATION_MODELS_DIR, MODELS_DIR, WORKER_TIMEOUT
+from backend.diarization import MODEL_ID, explain_diarization_error
 from backend.routers.models import KNOWN_MODELS
 
 
@@ -25,10 +26,12 @@ router = APIRouter(tags=["transcription"])
 ALLOWED_EXTENSIONS = {".mp3", ".mp4", ".wav", ".m4a", ".flac", ".ogg"}
 ALLOWED_DEVICES = {"auto", "cpu", "cuda"}
 ALLOWED_COMPUTE_TYPES = {"auto", "float16", "int8", "int8_float16"}
+ALLOWED_ACCURACY_MODES = {"standard", "high"}
 ACTIVE_STATUSES = {"queued", "loading_model", "transcribing", "diarizing"}
 VALID_STATUSES = ACTIVE_STATUSES | {"done", "error"}
 CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 LANGUAGE_PATTERN = re.compile(r"^[a-z]{2,8}$")
+MAX_SPEAKERS = 20
 
 MAX_FILE_SIZE = 500 * 1024 * 1024
 UPLOAD_CHUNK_SIZE = 1024 * 1024
@@ -55,29 +58,38 @@ def is_allowed_file(filename: str) -> bool:
     return os.path.splitext(filename)[1].lower() in ALLOWED_EXTENSIONS
 
 
+def decoding_options(accuracy_mode: str, temperature: float) -> dict:
+    """Return deterministic standard decoding or guarded fallback passes."""
+    if accuracy_mode == "standard":
+        return {"temperature": temperature}
+    return {"temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0), "beam_size": 8, "patience": 1.2}
+
+
+def speaker_options(speaker_count: int) -> dict:
+    return {"num_speakers": speaker_count} if speaker_count else {}
+
+
 def assign_friendly_speakers(segments: list[dict], speaker_turns: list[tuple[float, float, str]]) -> None:
-    """Assign stable Speaker 1/2 labels by overlap, with a nearest-turn fallback."""
+    """Number voices actually present in the transcript, with a nearest-turn fallback."""
     ordered_turns = sorted(speaker_turns, key=lambda turn: (turn[0], turn[1]))
     if not ordered_turns:
         raise RuntimeError("No speakers were detected in this recording.")
 
     friendly_names: dict[str, str] = {}
-    for _, _, raw_speaker in ordered_turns:
-        if raw_speaker not in friendly_names:
-            friendly_names[raw_speaker] = f"Speaker {len(friendly_names) + 1}"
-
     for segment in segments:
         segment_start = float(segment["start"])
         segment_end = float(segment["end"])
         midpoint = (segment_start + segment_end) / 2
         best_raw_speaker: Optional[str] = None
-        best_overlap = 0.0
+        overlaps: dict[str, float] = defaultdict(float)
 
         for turn_start, turn_end, raw_speaker in ordered_turns:
             overlap = max(0.0, min(segment_end, turn_end) - max(segment_start, turn_start))
-            if overlap > best_overlap:
-                best_overlap = overlap
-                best_raw_speaker = raw_speaker
+            if overlap > 0:
+                overlaps[raw_speaker] += overlap
+
+        if overlaps:
+            best_raw_speaker = max(overlaps, key=overlaps.get)
 
         if best_raw_speaker is None:
             _, _, best_raw_speaker = min(
@@ -87,7 +99,31 @@ def assign_friendly_speakers(segments: list[dict], speaker_turns: list[tuple[flo
                 else min(abs(midpoint - turn[0]), abs(midpoint - turn[1])),
             )
 
+        if best_raw_speaker not in friendly_names:
+            friendly_names[best_raw_speaker] = f"Speaker {len(friendly_names) + 1}"
         segment["speaker"] = friendly_names[best_raw_speaker]
+
+
+def align_speaker_segments(segments: list[dict], speaker_turns: list[tuple[float, float, str]]) -> list[dict]:
+    """Split mixed-speaker Whisper segments at word boundaries; preserve all text."""
+    units: list[dict] = []
+    for index, segment in enumerate(segments):
+        words = segment.get("words") or [segment]
+        # Fall back to the original segment if alignment ever omits text.
+        if "".join(word["text"] for word in words).strip() != segment["text"].strip():
+            words = [segment]
+        units.extend({"start": word["start"], "end": word["end"], "text": word["text"], "source": index} for word in words)
+    assign_friendly_speakers(units, speaker_turns)
+    aligned: list[dict] = []
+    previous_source = None
+    for unit in units:
+        if aligned and previous_source == unit["source"] and aligned[-1]["speaker"] == unit["speaker"]:
+            aligned[-1]["end"] = unit["end"]
+            aligned[-1]["text"] += unit["text"]
+        else:
+            aligned.append({key: unit[key] for key in ("start", "end", "text", "speaker")})
+        previous_source = unit["source"]
+    return aligned
 
 
 def check_rate_limit(client_id: str) -> bool:
@@ -177,6 +213,7 @@ def _update_snapshot(client_id: str, message: dict) -> None:
         snapshot["text"] = result.get("text", "")
         snapshot["duration"] = result.get("duration", snapshot["duration"])
         snapshot["detected_language"] = result.get("language", snapshot["detected_language"])
+        snapshot["warning"] = result.get("warning")
 
     snapshot["updated_at"] = time.monotonic()
     _prune_snapshots()
@@ -196,6 +233,7 @@ def _snapshot_message(snapshot: dict) -> dict:
             "segments": snapshot.get("segments", []),
             "language": snapshot.get("detected_language") or "",
             "duration": snapshot.get("duration", 0.0),
+            "warning": snapshot.get("warning"),
         },
     }
 
@@ -263,6 +301,8 @@ async def upload_audio(
     temperature: float = Form(0.0),
     vad_filter: bool = Form(True),
     vad_threshold: float = Form(0.5),
+    accuracy_mode: str = Form("standard"),
+    speaker_count: int = Form(0),
     file: UploadFile = File(...),
 ):
     if not CLIENT_ID_PATTERN.fullmatch(client_id):
@@ -279,6 +319,10 @@ async def upload_audio(
         raise HTTPException(status_code=400, detail="Invalid device provided")
     if compute_type not in ALLOWED_COMPUTE_TYPES:
         raise HTTPException(status_code=400, detail="Invalid compute_type provided")
+    if accuracy_mode not in ALLOWED_ACCURACY_MODES:
+        raise HTTPException(status_code=400, detail="Invalid accuracy_mode provided")
+    if speaker_count != 0 and not 1 <= speaker_count <= MAX_SPEAKERS:
+        raise HTTPException(status_code=400, detail=f"Speaker count must be Auto or between 1 and {MAX_SPEAKERS}")
     if not 1 <= num_workers <= 32:
         raise HTTPException(status_code=400, detail="CPU threads must be between 1 and 32")
     if language and language != "auto" and not LANGUAGE_PATTERN.fullmatch(language):
@@ -331,6 +375,8 @@ async def upload_audio(
             "temperature": temperature,
             "vad_filter": vad_filter,
             "vad_threshold": vad_threshold,
+            "accuracy_mode": accuracy_mode,
+            "speaker_count": speaker_count,
         }
 
         pending_tasks[file_id] = task_data
@@ -411,6 +457,8 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         diarization_enabled = task_data.get("diarization_enabled", False)
         vad_filter = task_data.get("vad_filter", True)
         vad_threshold = task_data.get("vad_threshold", 0.5)
+        accuracy_mode = task_data.get("accuracy_mode", "standard")
+        speaker_count = task_data.get("speaker_count", 0)
 
         progress_queue.put(
             {"type": "status", "status": "loading_model", "message": f"Loading '{model_size}' on {device.upper()}..."}
@@ -456,11 +504,13 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         progress_queue.put({"type": "status", "status": "transcribing", "message": "Starting transcription..."})
 
         vad_parameters = {"threshold": vad_threshold} if vad_filter else {}
+        decode_kwargs = decoding_options(accuracy_mode, temperature)
         segments, info = model.transcribe(
             temp_file_path,
             language=language if language != "auto" else None,
-            temperature=temperature,
             vad_filter=vad_filter,
+            word_timestamps=diarization_enabled,
+            **decode_kwargs,
             **({"vad_parameters": vad_parameters} if vad_parameters else {}),
         )
 
@@ -478,7 +528,10 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         full_segments: list[dict] = []
         for segment in segments:
             full_text.append(segment.text)
-            full_segments.append({"start": segment.start, "end": segment.end, "text": segment.text})
+            record = {"start": segment.start, "end": segment.end, "text": segment.text}
+            if diarization_enabled and segment.words:
+                record["words"] = [{"start": word.start, "end": word.end, "text": word.word} for word in segment.words]
+            full_segments.append(record)
             progress_queue.put(
                 {
                     "type": "progress",
@@ -497,6 +550,8 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         }
 
         if diarization_enabled:
+            # Whisper has finished; release its memory before loading the second model.
+            del model
             progress_queue.put(
                 {"type": "status", "status": "diarizing", "message": "Recognizing speakers..."}
             )
@@ -512,7 +567,7 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                 from pyannote.audio import Pipeline
 
                 pipeline = Pipeline.from_pretrained(
-                    "pyannote/speaker-diarization-community-1",
+                    MODEL_ID,
                     token=hf_token,
                     cache_dir=DIARIZATION_MODELS_DIR,
                 )
@@ -525,7 +580,10 @@ def transcribe_worker(task_data, progress_queue, result_queue):
 
                 audio = decode_audio(temp_file_path, sampling_rate=16000)
                 waveform = torch.from_numpy(audio).unsqueeze(0)
-                diarization_output = pipeline({"waveform": waveform, "sample_rate": 16000})
+                diarization_output = pipeline(
+                    {"waveform": waveform, "sample_rate": 16000},
+                    **speaker_options(speaker_count),
+                )
                 annotation = getattr(diarization_output, "exclusive_speaker_diarization", None)
                 if annotation is None:
                     annotation = getattr(diarization_output, "speaker_diarization", diarization_output)
@@ -533,7 +591,7 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                     (float(turn.start), float(turn.end), str(speaker))
                     for turn, _, speaker in annotation.itertracks(yield_label=True)
                 ]
-                assign_friendly_speakers(result["segments"], speaker_turns)
+                result["segments"] = align_speaker_segments(result["segments"], speaker_turns)
 
                 diarized_text: list[str] = []
                 current_speaker = None
@@ -543,13 +601,11 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                         current_speaker = segment["speaker"]
                     diarized_text.append(segment["text"] + " ")
                 result["text"] = "".join(diarized_text).strip()
-            except ImportError:
-                result["warning"] = "Speaker recognition components are not installed."
-                progress_queue.put({"type": "info", "message": result["warning"]})
             except Exception as exc:
-                error_text = str(exc).strip() or exc.__class__.__name__
-                result["warning"] = f"Speaker recognition failed: {error_text[:300]}"
+                result["warning"] = explain_diarization_error(exc)
                 progress_queue.put({"type": "info", "message": result["warning"]})
+            for segment in result["segments"]:
+                segment.pop("words", None)
 
         result_queue.put({"success": True, "result": result})
     except Exception as exc:

@@ -22,7 +22,9 @@ function FileCard({ file, active, onSelect, onRemove }: FileCardProps) {
     error:         { label: 'Error',         color: 'var(--danger)'   },
     idle:          { label: 'Waiting',       color: 'var(--text-mut)' },
   };
-  const s = statusMap[file.status] || statusMap.queued;
+  const s = file.warning && file.status === 'done'
+    ? { label: 'Done · warning', color: '#f59e0b' }
+    : statusMap[file.status] || statusMap.queued;
   const isWorking = isActiveStatus(file.status);
 
   // Compute real progress % from segment timestamps vs duration

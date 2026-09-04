@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import TooltipLayer from "@/components/TooltipLayer";
 
 export const metadata: Metadata = {
   title: "AiTranscriber",
@@ -18,6 +19,7 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <body className="min-h-screen flex flex-col font-sans">
         {children}
+        <TooltipLayer />
       </body>
     </html>
   );

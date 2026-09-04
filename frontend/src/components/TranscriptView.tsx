@@ -452,6 +452,14 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
         </div>
       )}
 
+      {(file.warning || file.status === 'error') && (
+        <div role="alert" className="mx-8 mt-4 rounded-lg border px-4 py-3 text-[13px] leading-relaxed shrink-0"
+          style={{borderColor:'color-mix(in oklch, var(--danger) 35%, var(--line))', background:'color-mix(in oklch, var(--danger) 8%, var(--bg-2))', color:'var(--text)'}}>
+          {file.warning && <div className="font-semibold mb-1">Transcript saved without speaker labels</div>}
+          {file.warning || file.message}
+        </div>
+      )}
+
       {/* Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 custom-scrollbar">
         <div className="max-w-[820px] mx-auto flex flex-col gap-3">

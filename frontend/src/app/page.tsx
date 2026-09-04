@@ -62,6 +62,8 @@ export default function Home() {
       vadFilter: settings.vadFilter,
       vadThreshold: settings.vadThreshold,
       diarizationEnabled: settings.diarizationEnabled,
+      accuracyMode: settings.accuracyMode,
+      speakerCount: settings.speakerCount,
     });
   };
 

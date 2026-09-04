@@ -212,8 +212,10 @@ def poll_show_window(window):
             pass
 
 
-def run_packaged_health_check() -> int:
-    """Non-GUI smoke check used after building the frozen application."""
+def run_packaged_health_check(check_speakers: bool = False) -> int:
+    """Non-GUI checks; optional real inference uses only an already-downloaded model."""
+    if check_speakers:
+        os.environ["HF_HUB_OFFLINE"] = "1"
     required_files = (
         os.path.join(DATA_DIR, "assets", "icon.png"),
         os.path.join(DATA_DIR, "frontend", "out", "index.html"),
@@ -225,6 +227,19 @@ def run_packaged_health_check() -> int:
         import faster_whisper  # noqa: F401
         import pyannote.audio  # noqa: F401
         import torch  # noqa: F401
+        if check_speakers:
+            from backend.config import DIARIZATION_MODELS_DIR
+            from backend.diarization import MODEL_ID
+            from faster_whisper.audio import decode_audio
+            from pyannote.audio import Pipeline
+
+            pipeline = Pipeline.from_pretrained(MODEL_ID, token=False, cache_dir=DIARIZATION_MODELS_DIR)
+            sample = os.path.join(os.path.dirname(pyannote.audio.__file__), "sample", "sample.wav")
+            audio = decode_audio(sample, sampling_rate=16000)
+            output = pipeline({"waveform": torch.from_numpy(audio).unsqueeze(0), "sample_rate": 16000})
+            labels = {label for _, _, label in output.exclusive_speaker_diarization.itertracks(yield_label=True)}
+            if len(labels) != 2:
+                return 1
     except Exception:
         return 1
     return 0
@@ -235,8 +250,8 @@ if __name__ == '__main__':
     # Must be called immediately at the top of __main__.
     multiprocessing.freeze_support()
 
-    if "--health-check" in sys.argv:
-        sys.exit(run_packaged_health_check())
+    if "--health-check" in sys.argv or "--health-check-diarization" in sys.argv:
+        sys.exit(run_packaged_health_check(check_speakers="--health-check-diarization" in sys.argv))
 
     # --- Single-instance gate ---
     if not _try_acquire_mutex():

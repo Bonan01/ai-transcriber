@@ -76,6 +76,8 @@ models/
 audio/
 backups/
 TRASH BY GPT/
+/videos for tests/
+/AiTranscriber_v*.zip
 
 # ── Frontend (Next.js) ───────────────────────────────────
 frontend/node_modules/

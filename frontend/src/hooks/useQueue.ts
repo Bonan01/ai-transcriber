@@ -21,6 +21,7 @@ function serializeResults(files: QueuedFile[]): HistoryRecord[] {
       name: file.file.name,
       resultText: file.resultText,
       segments: file.segments,
+      warning: file.warning,
       duration: file.duration,
       detectedLanguage: file.detectedLanguage,
       processingStartedAt: file.processingStartedAt,
@@ -39,6 +40,7 @@ function hydrateResults(records: HistoryRecord[]): QueuedFile[] {
       message: "Loaded from transcript history",
       resultText: record.resultText ?? "",
       segments: Array.isArray(record.segments) ? record.segments : [],
+      warning: record.warning,
       duration: record.duration,
       detectedLanguage: record.detectedLanguage,
       processingStartedAt: record.processingStartedAt,
@@ -153,6 +155,7 @@ export function useQueue(clientId: string) {
         if ((data.event === "snapshot" || data.status === "done") && data.result) {
           next.resultText = data.result.text;
           next.segments = data.result.segments;
+          next.warning = data.result.warning;
           next.duration = data.result.duration ?? next.duration;
           next.detectedLanguage = data.result.language || next.detectedLanguage;
         } else if (data.event === "segment" && data.segment !== undefined) {
@@ -183,6 +186,7 @@ export function useQueue(clientId: string) {
             message: "Uploading...",
             resultText: "",
             segments: [],
+            warning: undefined,
             processingStartedAt: undefined,
             processingEndedAt: undefined,
           }

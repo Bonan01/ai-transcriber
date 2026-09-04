@@ -15,6 +15,8 @@ export interface UploadPayload {
   vadFilter: boolean;
   vadThreshold: number;
   diarizationEnabled: boolean;
+  accuracyMode: "standard" | "high";
+  speakerCount: number;
 }
 
 async function safeFetch(input: RequestInfo, init?: RequestInit): Promise<Response> {
@@ -45,6 +47,8 @@ export const api = {
     fd.append("vad_filter", payload.vadFilter.toString());
     fd.append("vad_threshold", payload.vadThreshold.toString());
     fd.append("diarization_enabled", payload.diarizationEnabled.toString());
+    fd.append("accuracy_mode", payload.accuracyMode);
+    fd.append("speaker_count", payload.speakerCount.toString());
     if (payload.language !== "auto") {
       fd.append("language", payload.language);
     }
@@ -92,6 +96,13 @@ export const api = {
 
   getCudaInfo: async (): Promise<CudaInfo> => {
     const res = await safeFetch(`${BASE}/system/cuda`);
+    return res.json();
+  },
+
+  checkSpeakerAccess: async (token: string): Promise<{ message: string }> => {
+    const fd = new FormData();
+    fd.append("hf_token", token);
+    const res = await safeFetch(`${BASE}/system/diarization/check`, { method: "POST", body: fd });
     return res.json();
   },
 

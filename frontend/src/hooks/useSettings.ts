@@ -1,12 +1,13 @@
 "use client";
 import { useState, useEffect } from "react";
-import { AppSettings, ThemeMode, AccentColor } from "@/lib/types";
+import { AppSettings, ThemeMode, AccentColor, AccuracyMode } from "@/lib/types";
 
 const STORAGE_KEY = "ai_transcriber_settings";
 const SESSION_HF_KEY = "ai_transcriber_hf_token"; // sessionStorage only — never localStorage
 
 const VALID_ACCENTS: AccentColor[] = ["blue", "emerald", "purple", "rose", "amber", "cyan"];
 const VALID_THEMES: ThemeMode[] = ["dark", "light", "system"];
+const VALID_ACCURACY_MODES: AccuracyMode[] = ["standard", "high"];
 
 // --- Type guards ---
 const isStr = (v: unknown): v is string => typeof v === "string";
@@ -52,15 +53,17 @@ export function useSettings() {
   const [vadFilter,     setVadFilter]     = useState<boolean>(  isBool(saved.vadFilter)   ? saved.vadFilter    : true);
   const [vadThreshold,  setVadThreshold]  = useState<number>(   isNum(saved.vadThreshold) ? saved.vadThreshold : 0.5);
   const [diarizationEnabled, setDiarizationEnabled] = useState<boolean>(isBool(saved.diarizationEnabled) ? saved.diarizationEnabled : false);
+  const [accuracyMode, setAccuracyMode] = useState<AccuracyMode>(VALID_ACCURACY_MODES.includes(saved.accuracyMode as AccuracyMode) ? saved.accuracyMode as AccuracyMode : "standard");
+  const [speakerCount, setSpeakerCount] = useState<number>(isNum(saved.speakerCount) && Number.isInteger(saved.speakerCount) && saved.speakerCount >= 0 && saved.speakerCount <= 6 ? saved.speakerCount : 0);
 
   // HF token lives only in sessionStorage (not persisted between browser sessions)
   const [hfToken, setHfToken] = useState<string>(loadHfToken);
 
   // Persist settings (excluding hfToken)
   useEffect(() => {
-    const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled };
+    const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled, accuracyMode, speakerCount };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
-  }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled]);
+  }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled, accuracyMode, speakerCount]);
 
   // Persist HF token in sessionStorage only
   useEffect(() => {
@@ -108,5 +111,7 @@ export function useSettings() {
     vadFilter, setVadFilter,
     vadThreshold, setVadThreshold,
     diarizationEnabled, setDiarizationEnabled,
+    accuracyMode, setAccuracyMode,
+    speakerCount, setSpeakerCount,
   };
 }

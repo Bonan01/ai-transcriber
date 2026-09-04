@@ -88,8 +88,27 @@ pip install -r ..\requirements-diarization.txt
 
 Enable **Recognize speakers** in Settings, accept the access conditions for
 `pyannote/speaker-diarization-community-1`, and paste a Hugging Face access
-token. The model is downloaded on first use and then reused from the local app
-cache. The token is kept only for the current app session.
+token with read access to this gated model. Accept the conditions using the same
+Hugging Face account as the token, then click **Check model access** in Settings.
+The model is downloaded on first use and then reused from the local app cache.
+Audio is processed locally. The token is kept only for the current app session.
+If speaker recognition fails, the transcript is retained with a visible warning.
+
+The **VAD speech threshold** is not a quality setting: lowering it keeps more
+quiet audio, while raising it rejects more audio. If words are missing, compare
+0.50, 0.35, and VAD off on the same recording. A larger Whisper model is not
+guaranteed to be more accurate on every recording.
+
+**Processing mode** can be set to Standard or More accurate. The latter uses a
+wider beam and guarded fallback decoding for uncertain or repetitive fragments,
+so it is slower and manages temperature automatically. When the number of
+speakers is known, select it instead of Auto to prevent false extra voices.
+
+For diagnostics, `scripts/check_diarization.py` prompts for a token without
+saving it and runs real inference. `scripts/compare_transcription.py` compares
+Medium and Large v2 using the actual app worker; its local results go under
+`build/diagnostics`, not Git. A packaged build can also run
+`--health-check-diarization` against the cached model, offline and without a token.
 
 For a CUDA-capable source environment or CUDA release build:
 

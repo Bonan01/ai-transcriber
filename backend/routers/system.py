@@ -2,9 +2,10 @@ import sys
 import asyncio
 import importlib.util
 import threading
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Form
 from fastapi.responses import JSONResponse
 from backend.version import __version__
+from backend.diarization import check_diarization_access, explain_diarization_error
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -50,14 +51,15 @@ async def check_cuda():
     try:
         import torch
         has_cuda = torch.cuda.is_available()
-    except ImportError:
+    except Exception:
+        has_cuda = False
+    # Whisper uses CTranslate2 CUDA even when optional pyannote has CPU-only Torch.
+    if not has_cuda:
         try:
             import ctranslate2
             has_cuda = bool(ctranslate2.get_supported_compute_types("cuda"))
         except Exception:
             has_cuda = False
-    except Exception:
-        has_cuda = False
 
     has_cublas = _module_available("nvidia.cublas")
     has_diarization = (
@@ -74,6 +76,18 @@ async def check_cuda():
         "can_install_cuda": can_install_cuda,
         "is_frozen": is_frozen,
     }
+
+
+@router.post("/diarization/check")
+async def check_speaker_access(hf_token: str = Form("")):
+    token = hf_token.strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="Add a Hugging Face read token first.")
+    try:
+        await asyncio.to_thread(check_diarization_access, token)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=explain_diarization_error(exc)) from None
+    return {"message": "Model access confirmed. The first run downloads the speaker model; audio stays on your computer."}
 
 @router.post("/cuda/install")
 async def install_cuda():

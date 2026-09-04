@@ -32,6 +32,7 @@ export interface QueuedFile {
   file: File;
   status: TranscriptionStatus;
   message: string;
+  warning?: string;
   resultText: string;
   segments: Segment[];
   /** Audio duration in seconds (set from backend info event) */
@@ -77,6 +78,7 @@ export interface ProgressData {
     segments: Segment[];
     language: string;
     duration?: number;
+    warning?: string;
   };
 }
 
@@ -86,6 +88,7 @@ export interface HistoryRecord {
   name: string;
   resultText: string;
   segments: Segment[];
+  warning?: string;
   duration?: number;
   detectedLanguage?: string;
   processingStartedAt?: number;
@@ -94,6 +97,7 @@ export interface HistoryRecord {
 
 export type AccentColor = "blue" | "emerald" | "purple" | "rose" | "amber" | "cyan";
 export type ThemeMode = "dark" | "light" | "system";
+export type AccuracyMode = "standard" | "high";
 
 export interface AppSettings {
   modelSize: string;
@@ -107,6 +111,8 @@ export interface AppSettings {
   vadFilter: boolean;
   vadThreshold: number;
   diarizationEnabled: boolean;
+  accuracyMode: AccuracyMode;
+  speakerCount: number;
 }
 
 export const KNOWN_MODELS = [

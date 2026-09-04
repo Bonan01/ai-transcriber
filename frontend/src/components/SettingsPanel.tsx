@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { Icon } from "./icons";
-import { KNOWN_MODELS, ModelInfo, CudaInfo, AccentColor, ThemeMode, WHISPER_LANGUAGES } from "@/lib/types";
+import { KNOWN_MODELS, ModelInfo, CudaInfo, AccentColor, ThemeMode, AccuracyMode, WHISPER_LANGUAGES } from "@/lib/types";
 import { api } from "@/lib/api";
 import { ConfirmModal } from "./ConfirmModal";
 
@@ -19,6 +19,8 @@ interface Props {
   vadFilter: boolean; setVadFilter: (v: boolean) => void;
   vadThreshold: number; setVadThreshold: (v: number) => void;
   diarizationEnabled: boolean; setDiarizationEnabled: (v: boolean) => void;
+  accuracyMode: AccuracyMode; setAccuracyMode: (v: AccuracyMode) => void;
+  speakerCount: number; setSpeakerCount: (v: number) => void;
   isVisible: boolean;
   onClose: () => void;
 }
@@ -28,7 +30,8 @@ export function SettingsPanel({
   device, setDevice, computeType, setComputeType, numWorkers, setNumWorkers,
   hfToken, setHfToken, theme, setTheme, accent, setAccent,
   vadFilter, setVadFilter, vadThreshold, setVadThreshold,
-  diarizationEnabled, setDiarizationEnabled,
+  diarizationEnabled, setDiarizationEnabled, accuracyMode, setAccuracyMode,
+  speakerCount, setSpeakerCount,
   isVisible, onClose
 }: Props) {
   const [models, setModels] = useState<ModelInfo[]>([]);
@@ -46,7 +49,24 @@ export function SettingsPanel({
   const [systemMessage, setSystemMessage] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [spinning, setSpinning] = useState(false);
+  const [checkingAccess, setCheckingAccess] = useState(false);
+  const [accessMessage, setAccessMessage] = useState<{ message: string; error: boolean } | null>(null);
+  const accessRequest = useRef(0);
   const sseRefs = useRef<Record<string, EventSource>>({});
+
+  const checkAccess = async () => {
+    const request = ++accessRequest.current;
+    setCheckingAccess(true);
+    setAccessMessage(null);
+    try {
+      const result = await api.checkSpeakerAccess(hfToken.trim());
+      if (request === accessRequest.current) setAccessMessage({ message: result.message, error: false });
+    } catch (error) {
+      if (request === accessRequest.current) setAccessMessage({ message: error instanceof Error ? error.message : 'Could not check model access.', error: true });
+    } finally {
+      if (request === accessRequest.current) setCheckingAccess(false);
+    }
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -183,10 +203,25 @@ export function SettingsPanel({
             <Row label="Language">
               <Select value={language} onChange={setLanguage} options={WHISPER_LANGUAGES}/>
             </Row>
-            <Row label="Temperature" hint={temperature.toFixed(2)}>
+            <Row label="Temperature" hint={accuracyMode === 'high' ? 'Auto' : temperature.toFixed(2)} disabled={accuracyMode === 'high'}>
               <input type="range" min="0" max="1" step="0.05"
+                disabled={accuracyMode === 'high'}
                 value={temperature} onChange={(e) => setTemperature(parseFloat(e.target.value))}/>
             </Row>
+            <Row label="Processing mode">
+              <select aria-label="Processing mode" value={accuracyMode}
+                onChange={(e) => setAccuracyMode(e.target.value as AccuracyMode)}
+                className="w-full h-9 px-3 rounded-md text-[13.5px] outline-none transition"
+                style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)'}}>
+                <option value="standard">Standard</option>
+                <option value="high">More accurate (slower)</option>
+              </select>
+            </Row>
+            {accuracyMode === 'high' && (
+              <div className="text-[12px] mono px-2 py-1.5 rounded" style={{background:'color-mix(in oklch, var(--accent) 8%, transparent)', color:'var(--text-dim)', border:'1px solid color-mix(in oklch, var(--accent) 20%, transparent)'}}>
+                Retries uncertain or repetitive fragments with stronger decoding. This takes longer and cannot repair inaudible speech.
+              </div>
+            )}
           </Section>
 
           {/* Hardware */}
@@ -226,13 +261,15 @@ export function SettingsPanel({
                 <ToggleSwitch value={vadFilter} onChange={setVadFilter}/>
               </div>
               {vadFilter && (
-                <Row label="Sensitivity" hint={vadThreshold.toFixed(2)}>
+                <Row label="Speech threshold" hint={vadThreshold.toFixed(2)}>
                   <input type="range" min="0.1" max="0.9" step="0.05"
                     value={vadThreshold} onChange={(e) => setVadThreshold(parseFloat(e.target.value))}/>
                 </Row>
               )}
               <div className="text-[12px] mono px-2 py-1.5 rounded" style={{background:'color-mix(in oklch, var(--accent) 8%, transparent)', color:'var(--text-dim)', border:'1px solid color-mix(in oklch, var(--accent) 20%, transparent)'}}>
-                Higher sensitivity = more aggressive silence removal
+                {vadFilter
+                  ? 'Lower = keep quieter speech. Higher = skip more audio. Start at 0.50; try 0.35 or turn this off if words are missing.'
+                  : 'Off: transcribe all audio, including quiet speech and pauses.'}
               </div>
             </div>
           </Section>
@@ -251,16 +288,47 @@ export function SettingsPanel({
                   disabled={!cudaInfo.has_diarization && !diarizationEnabled}
                 />
               </div>
+              {diarizationEnabled && (
+                <Row label="Speakers">
+                  <select aria-label="Number of speakers" value={speakerCount}
+                    onChange={(e) => setSpeakerCount(Number(e.target.value))}
+                    className="w-full h-9 px-3 rounded-md text-[13.5px] outline-none transition"
+                    style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)'}}>
+                    <option value={0}>Auto</option>
+                    {[1, 2, 3, 4, 5, 6].map(count => <option key={count} value={count}>{count}</option>)}
+                  </select>
+                </Row>
+              )}
               <label className="text-[12.5px] mono" style={{color:'var(--text-dim)'}}>Hugging Face access token</label>
               <input
                 type="password"
                 value={hfToken}
-                onChange={(e) => setHfToken(e.target.value)}
+                onChange={(e) => {
+                  accessRequest.current += 1;
+                  setCheckingAccess(false);
+                  setAccessMessage(null);
+                  setHfToken(e.target.value);
+                }}
                 placeholder="hf_••••••••••••••••"
                 disabled={!cudaInfo.has_diarization || !diarizationEnabled}
                 className="w-full h-9 px-3 rounded-md text-[13.5px] mono outline-none transition"
                 style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)', opacity: cudaInfo.has_diarization && diarizationEnabled ? 1 : .55}}
               />
+              <p className="text-[12px] leading-relaxed" style={{color:'var(--text-mut)'}}>
+                1. Open Model access and accept the model conditions. 2. Create a token with read access to this gated model. 3. Paste it here and check access. No audio is uploaded.
+              </p>
+              <button type="button" onClick={checkAccess}
+                disabled={!hfToken.trim() || checkingAccess || !diarizationEnabled}
+                className="h-9 px-3 rounded-md text-[12.5px] font-medium border transition hover:bg-[var(--bg-3)] disabled:opacity-40 disabled:cursor-not-allowed"
+                style={{borderColor:'var(--line)', color:'var(--text-dim)'}}>
+                {checkingAccess ? 'Checking model access...' : 'Check model access'}
+              </button>
+              {accessMessage && (
+                <div role={accessMessage.error ? 'alert' : 'status'} className="text-[12px] leading-relaxed px-3 py-2 rounded border"
+                  style={{borderColor:'var(--line)', background:'var(--bg-2)', color:accessMessage.error ? 'var(--danger)' : 'var(--text-dim)'}}>
+                  {accessMessage.message}
+                </div>
+              )}
               {!cudaInfo.has_diarization && (
                 <div className="text-[12px] mono px-2 py-1.5 rounded" style={{background:'var(--bg-2)', color:'var(--text-mut)', border:'1px solid var(--line)'}}>
                   Speaker recognition components are not installed. Install requirements-diarization.txt or use a full desktop build.

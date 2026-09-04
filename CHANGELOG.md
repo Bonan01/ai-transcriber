@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.3] - 2026-09-04
+
+### Added
+- Added Standard and More accurate processing modes with guarded fallback decoding.
+- Added Auto or exact speaker-count selection for speaker recognition.
+
+## [1.1.0-beta.2] - 2026-09-03
+
+### Fixed
+- Moved tooltips outside clipped containers and kept them inside the window, including top-edge window controls.
+- Kept speaker-recognition failures visible in the transcript, queue, and saved history.
+- Numbered only voices represented in the transcript, starting from Speaker 1.
+- Aligned speaker changes to word timestamps and released Whisper memory before diarization.
+- Detected Whisper CUDA independently of CPU-only PyTorch.
+
+### Added
+- Added a model-access check and actionable Hugging Face permission/token errors in Settings.
+- Clarified the VAD speech threshold and added real-audio diagnostic scripts and regression tests.
+
 ## [1.1.0-beta.1] - 2026-09-02
 
 > Experimental preview. Speaker recognition may be slower and less accurate on overlapping voices or noisy recordings.

@@ -228,15 +228,17 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 .file-card .x-btn { opacity: 0; transition: opacity .12s ease; }
 .file-card:hover .x-btn { opacity: 1; }
 
-/* tooltip */
-[data-tip] { position: relative; }
-[data-tip]:hover::after {
-  content: attr(data-tip);
-  position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+/* Tooltips are portalled to body and positioned inside the viewport. */
+.app-tooltip {
+  position: fixed; top: 0; left: 0;
   background: var(--bg-3); color: var(--text); font-size: 12px;
-  padding: 5px 9px; border-radius: 6px; white-space: nowrap; pointer-events: none;
+  padding: 5px 9px; border-radius: 6px; pointer-events: none;
+  width: max-content; max-width: min(300px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px); overflow: hidden;
+  overflow-wrap: anywhere; line-height: 1.4;
   border: 1px solid var(--line);
-  z-index: 50;
+  box-shadow: 0 4px 16px #0003;
+  z-index: 10000;
 }
 
 /* subtle inset for active queue card */
