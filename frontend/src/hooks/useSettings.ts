@@ -1,6 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
-import { AppSettings, ThemeMode, AccentColor, AccuracyMode } from "@/lib/types";
+import { AppSettings, ThemeMode, AccentColor, AccuracyMode, KNOWN_MODELS } from "@/lib/types";
 
 const STORAGE_KEY = "ai_transcriber_settings";
 const SESSION_HF_KEY = "ai_transcriber_hf_token"; // sessionStorage only — never localStorage
@@ -41,8 +41,11 @@ function resolveTheme(theme: ThemeMode): "dark" | "light" {
 
 export function useSettings() {
   const saved = loadSettings();
+  const savedModel = isStr(saved.modelSize) && KNOWN_MODELS.some(model => model.id === saved.modelSize)
+    ? saved.modelSize
+    : "medium";
 
-  const [modelSize,     setModelSize]     = useState<string>(   isStr(saved.modelSize)    ? saved.modelSize    : "base");
+  const [modelSize,     setModelSize]     = useState<string>(savedModel);
   const [language,      setLanguage]      = useState<string>(   isStr(saved.language)     ? saved.language     : "auto");
   const [temperature,   setTemperature]   = useState<number>(   isNum(saved.temperature)  ? saved.temperature  : 0.0);
   const [device,        setDevice]        = useState<string>(   isStr(saved.device)       ? saved.device       : "auto");

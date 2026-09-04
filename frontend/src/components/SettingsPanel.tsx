@@ -54,6 +54,7 @@ export function SettingsPanel({
   const [checkingAccess, setCheckingAccess] = useState(false);
   const [accessMessage, setAccessMessage] = useState<{ message: string; error: boolean } | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>("processing");
+  const [openInfo, setOpenInfo] = useState<string | null>(null);
   const accessRequest = useRef(0);
   const sseRefs = useRef<Record<string, EventSource>>({});
 
@@ -167,6 +168,12 @@ export function SettingsPanel({
     { id: 'cyan',    color: '#06b6d4' },
   ];
 
+  const infoControl = (id: string, text: string) => ({
+    info: text,
+    infoOpen: openInfo === id,
+    onInfoToggle: () => setOpenInfo(current => current === id ? null : id),
+  });
+
   return (
     <>
       {/* backdrop */}
@@ -195,10 +202,10 @@ export function SettingsPanel({
           </button>
         </div>
 
-        <div role="tablist" aria-label="Settings categories" className="px-6 py-3 flex gap-1 border-b shrink-0" style={{borderColor:'var(--line)'}}>
+        <div role="tablist" aria-label="Settings categories" className="px-6 py-3 flex gap-2 border-b shrink-0" style={{borderColor:'var(--line)'}}>
           {([
-            { id: "processing" as SettingsTab, label: "Processing", icon: "cpu" },
-            { id: "appearance" as SettingsTab, label: "Appearance", icon: "sun" },
+            { id: "processing" as SettingsTab, label: "Transcription" },
+            { id: "appearance" as SettingsTab, label: "Appearance" },
           ]).map(tab => (
             <button
               key={tab.id}
@@ -206,14 +213,13 @@ export function SettingsPanel({
               role="tab"
               aria-selected={activeTab === tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className="flex-1 h-9 rounded-md text-[12.5px] font-medium flex items-center justify-center gap-2 transition"
+              className="h-8 px-3 rounded-md text-[11.5px] mono uppercase tracking-[0.1em] font-semibold flex items-center justify-center transition"
               style={{
-                background: activeTab === tab.id ? 'var(--bg-3)' : 'transparent',
-                color: activeTab === tab.id ? 'var(--text)' : 'var(--text-mut)',
-                border: `1px solid ${activeTab === tab.id ? 'var(--line-2)' : 'transparent'}`,
+                background: activeTab === tab.id ? 'color-mix(in oklch, var(--accent) 10%, transparent)' : 'transparent',
+                color: activeTab === tab.id ? 'var(--accent)' : 'var(--text-mut)',
+                border: `1px solid ${activeTab === tab.id ? 'var(--accent)' : 'var(--line)'}`,
               }}
             >
-              <Icon name={tab.icon} size={12}/>
               {tab.label}
             </button>
           ))}
@@ -238,7 +244,10 @@ export function SettingsPanel({
                 disabled={accuracyMode === 'high'}
                 value={temperature} onChange={(e) => setTemperature(parseFloat(e.target.value))}/>
             </Row>
-            <Row label="Processing mode">
+            <Row label="Processing mode" {...infoControl(
+              "processing-mode",
+              "More accurate retries uncertain or repetitive fragments with stronger decoding. It takes longer and cannot repair inaudible speech."
+            )}>
               <select aria-label="Processing mode" value={accuracyMode}
                 onChange={(e) => setAccuracyMode(e.target.value as AccuracyMode)}
                 className="w-full h-9 px-3 rounded-md text-[13.5px] outline-none transition"
@@ -247,11 +256,6 @@ export function SettingsPanel({
                 <option value="high">More accurate (slower)</option>
               </select>
             </Row>
-            {accuracyMode === 'high' && (
-              <div className="text-[12px] mono px-2 py-1.5 rounded" style={{background:'color-mix(in oklch, var(--accent) 8%, transparent)', color:'var(--text-dim)', border:'1px solid color-mix(in oklch, var(--accent) 20%, transparent)'}}>
-                Retries uncertain or repetitive fragments with stronger decoding. This takes longer and cannot repair inaudible speech.
-              </div>
-            )}
           </Section>
 
           {/* Hardware */}
@@ -284,23 +288,32 @@ export function SettingsPanel({
           <Section title="Voice Activity Detection">
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
-                <div>
+                <div className="flex items-center gap-1.5">
                   <div className="text-[13.5px]" style={{color:'var(--text-dim)'}}>VAD Filter</div>
-                  <div className="text-[12px] mono mt-0.5" style={{color:'var(--text-mut)'}}>Skip silence, improve speed</div>
+                  <InfoButton
+                    label="VAD Filter"
+                    open={openInfo === "vad-filter"}
+                    onClick={() => setOpenInfo(current => current === "vad-filter" ? null : "vad-filter")}
+                  />
                 </div>
                 <ToggleSwitch value={vadFilter} onChange={setVadFilter}/>
               </div>
+              {openInfo === "vad-filter" && (
+                <InfoNote>
+                  {vadFilter
+                    ? 'Skips silence to improve speed. Lower threshold keeps quieter speech; higher skips more audio. Start at 0.50 and try 0.35 if words are missing.'
+                    : 'Off transcribes all audio, including quiet speech and pauses, but may be slower or hallucinate on silence.'}
+                </InfoNote>
+              )}
               {vadFilter && (
-                <Row label="Speech threshold" hint={vadThreshold.toFixed(2)}>
+                <Row label="Speech threshold" hint={vadThreshold.toFixed(2)} {...infoControl(
+                  "vad-threshold",
+                  "Lower values keep quieter speech. Higher values remove more background noise and silence."
+                )}>
                   <input type="range" min="0.1" max="0.9" step="0.05"
                     value={vadThreshold} onChange={(e) => setVadThreshold(parseFloat(e.target.value))}/>
                 </Row>
               )}
-              <div className="text-[12px] mono px-2 py-1.5 rounded" style={{background:'color-mix(in oklch, var(--accent) 8%, transparent)', color:'var(--text-dim)', border:'1px solid color-mix(in oklch, var(--accent) 20%, transparent)'}}>
-                {vadFilter
-                  ? 'Lower = keep quieter speech. Higher = skip more audio. Start at 0.50; try 0.35 or turn this off if words are missing.'
-                  : 'Off: transcribe all audio, including quiet speech and pauses.'}
-              </div>
             </div>
           </Section>
 
@@ -308,9 +321,13 @@ export function SettingsPanel({
           <Section title="Speaker Recognition">
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between gap-4">
-                <div>
+                <div className="flex items-center gap-1.5">
                   <div className="text-[13.5px]" style={{color:'var(--text-dim)'}}>Recognize speakers</div>
-                  <div className="text-[12px] mono mt-0.5" style={{color:'var(--text-mut)'}}>Label voices as Speaker 1, Speaker 2, ...</div>
+                  <InfoButton
+                    label="speaker recognition"
+                    open={openInfo === "speaker-recognition"}
+                    onClick={() => setOpenInfo(current => current === "speaker-recognition" ? null : "speaker-recognition")}
+                  />
                 </div>
                 <ToggleSwitch
                   value={diarizationEnabled}
@@ -318,8 +335,14 @@ export function SettingsPanel({
                   disabled={!cudaInfo.has_diarization && !diarizationEnabled}
                 />
               </div>
+              {openInfo === "speaker-recognition" && (
+                <InfoNote>Labels voices as Speaker 1, Speaker 2, and so on. Known speaker count usually prevents false extra voices.</InfoNote>
+              )}
               {diarizationEnabled && (
-                <Row label="Speakers">
+                <Row label="Speakers" {...infoControl(
+                  "speaker-count",
+                  "Choose the exact number when you know it. Use Auto only when the number of voices is unknown."
+                )}>
                   <select aria-label="Number of speakers" value={speakerCount}
                     onChange={(e) => setSpeakerCount(Number(e.target.value))}
                     className="w-full h-9 px-3 rounded-md text-[13.5px] outline-none transition"
@@ -329,7 +352,19 @@ export function SettingsPanel({
                   </select>
                 </Row>
               )}
-              <label className="text-[12.5px] mono" style={{color:'var(--text-dim)'}}>Hugging Face access token</label>
+              <div className="flex items-center gap-1.5">
+                <label className="text-[12.5px] mono" style={{color:'var(--text-dim)'}}>Hugging Face access token</label>
+                <InfoButton
+                  label="Hugging Face access token"
+                  open={openInfo === "hf-token"}
+                  onClick={() => setOpenInfo(current => current === "hf-token" ? null : "hf-token")}
+                />
+              </div>
+              {openInfo === "hf-token" && (
+                <InfoNote>
+                  Open Model access and accept the conditions, create a read token for the gated model, then paste it here. The token is session-only and audio stays local.
+                </InfoNote>
+              )}
               <input
                 type="password"
                 value={hfToken}
@@ -344,9 +379,6 @@ export function SettingsPanel({
                 className="w-full h-9 px-3 rounded-md text-[13.5px] mono outline-none transition"
                 style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)', opacity: cudaInfo.has_diarization && diarizationEnabled ? 1 : .55}}
               />
-              <p className="text-[12px] leading-relaxed" style={{color:'var(--text-mut)'}}>
-                1. Open Model access and accept the model conditions. 2. Create a token with read access to this gated model. 3. Paste it here and check access. No audio is uploaded.
-              </p>
               <button type="button" onClick={checkAccess}
                 disabled={!hfToken.trim() || checkingAccess || !diarizationEnabled}
                 className="h-9 px-3 rounded-md text-[12.5px] font-medium border transition hover:bg-[var(--bg-3)] disabled:opacity-40 disabled:cursor-not-allowed"
@@ -548,14 +580,60 @@ function Section({ title, right, children }: { title: string, right?: React.Reac
   );
 }
 
-function Row({ label, hint, disabled, children }: { label: string, hint?: string, disabled?: boolean, children: React.ReactNode }) {
+function Row({
+  label, hint, disabled, info, infoOpen = false, onInfoToggle, children,
+}: {
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+  info?: string;
+  infoOpen?: boolean;
+  onInfoToggle?: () => void;
+  children: React.ReactNode;
+}) {
   return (
-    <div className="grid grid-cols-[130px_1fr] items-center gap-4" style={{opacity: disabled ? 0.5 : 1}}>
-      <div className="text-[13.5px]" style={{color:'var(--text-dim)'}}>
-        {label}
-        {hint && <span className="ml-2 mono text-[12px]" style={{color:'var(--text-mut)'}}>{hint}</span>}
+    <div className="flex flex-col gap-2" style={{opacity: disabled ? 0.5 : 1}}>
+      <div className="grid grid-cols-[130px_1fr] items-center gap-4">
+        <div className="text-[13.5px] flex items-center gap-1.5" style={{color:'var(--text-dim)'}}>
+          <span>
+            {label}
+            {hint && <span className="ml-2 mono text-[12px]" style={{color:'var(--text-mut)'}}>{hint}</span>}
+          </span>
+          {info && onInfoToggle && (
+            <InfoButton label={label} open={infoOpen} onClick={onInfoToggle}/>
+          )}
+        </div>
+        <div>{children}</div>
       </div>
-      <div>{children}</div>
+      {info && infoOpen && <InfoNote>{info}</InfoNote>}
+    </div>
+  );
+}
+
+function InfoButton({ label, open, onClick }: { label: string; open: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={`Information about ${label}`}
+      aria-expanded={open}
+      onClick={onClick}
+      className="w-[17px] h-[17px] rounded-full inline-flex items-center justify-center text-[10px] leading-none font-bold shrink-0 transition"
+      style={{
+        border: `1px solid ${open ? 'var(--accent)' : 'var(--line-2)'}`,
+        background: open ? 'color-mix(in oklch, var(--accent) 12%, transparent)' : 'transparent',
+        color: open ? 'var(--accent)' : 'var(--text-mut)',
+      }}
+    >
+      i
+    </button>
+  );
+}
+
+function InfoNote({ children }: { children: React.ReactNode }) {
+  return (
+    <div role="note" className="text-[12px] mono px-2.5 py-2 rounded leading-relaxed"
+      style={{background:'color-mix(in oklch, var(--accent) 8%, transparent)', color:'var(--text-dim)', border:'1px solid color-mix(in oklch, var(--accent) 20%, transparent)'}}>
+      {children}
     </div>
   );
 }

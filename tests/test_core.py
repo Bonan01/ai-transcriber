@@ -31,6 +31,10 @@ class ApiTests(unittest.TestCase):
             model_list = client.get("/models", headers=LOCAL_HEADERS)
             self.assertEqual(model_list.status_code, 200)
             self.assertEqual(len(model_list.json()), len(models.KNOWN_MODELS))
+            self.assertEqual(
+                [model["id"] for model in model_list.json()],
+                ["small", "medium", "large-v2", "large-v3"],
+            )
 
             records = [{"localId": "one", "name": "test.mp3", "resultText": "hello", "segments": []}]
             saved = client.put("/history", headers=LOCAL_WRITE_HEADERS, json=records)

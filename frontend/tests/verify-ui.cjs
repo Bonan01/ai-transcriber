@@ -54,7 +54,17 @@ async function main() {
     await page.getByText('Original speech.', { exact: true }).waitFor();
     assert.equal(await page.locator('textarea').count(), 0, 'transcript is read-only by default');
     assert.match(await page.getByRole('alert').filter({ hasText: 'Transcript saved without speaker labels' }).innerText(), /Transcript saved without speaker labels/);
-    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const editButton = page.getByRole('button', { name: 'Edit', exact: true });
+    const editStart = await editButton.boundingBox();
+    await editButton.click();
+    await page.waitForTimeout(80);
+    const editMiddle = await page.getByRole('button', { name: 'Editing', exact: true }).boundingBox();
+    await page.waitForTimeout(300);
+    const editEnd = await page.getByRole('button', { name: 'Editing', exact: true }).boundingBox();
+    assert(editStart && editMiddle && editEnd && editMiddle.x > editStart.x && editEnd.x > editMiddle.x,
+      'Edit button should slide right while Search and Export collapse');
+    assert.equal(await page.getByRole('button', { name: 'Export', exact: true }).count(), 0);
+    await page.screenshot({ path: path.join(artifacts, 'edit-toolbar.png') });
     assert.equal(await page.getByRole('button', { name: 'Save', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Cancel', exact: true }).count(), 0);
     await page.locator('textarea').fill('Changed speech.');
@@ -84,18 +94,27 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.locator('[data-tip="Settings (Ctrl+,)"]').click();
     await page.waitForTimeout(400); // wait for the settings slide-in transition
+    assert.equal(await page.getByText('start', { exact: true }).count(), 0);
     assert.equal(await page.getByRole('heading', { name: 'Appearance', exact: true }).count(), 0);
     await page.getByRole('tab', { name: 'Appearance', exact: true }).click();
     await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
     assert.equal(await page.getByText('Model Size', { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'rose accent', exact: true }).click();
     await page.screenshot({ path: path.join(artifacts, 'appearance-tab.png') });
-    await page.getByRole('tab', { name: 'Processing', exact: true }).click();
+    await page.getByRole('tab', { name: 'Transcription', exact: true }).click();
     await page.getByText('Model Size', { exact: true }).waitFor();
-    await page.getByLabel('Processing mode').selectOption('high');
+    const modelOptions = await page.locator('select').first().locator('option').evaluateAll(options => options.map(option => option.value));
+    assert.deepEqual(modelOptions, ['small', 'medium', 'large-v2', 'large-v3']);
+    await page.getByLabel('Processing mode', { exact: true }).selectOption('high');
+    assert.equal(await page.getByText('Retries uncertain or repetitive fragments').count(), 0);
+    await page.getByRole('button', { name: 'Information about Processing mode', exact: true }).click();
     await page.getByText('Retries uncertain or repetitive fragments').waitFor();
     assert.equal(await page.locator('input[type="range"]').first().isDisabled(), true);
     await page.screenshot({ path: path.join(artifacts, 'accuracy-mode.png') });
+    await page.getByRole('button', { name: 'Information about VAD Filter', exact: true }).click();
+    await page.getByText('Skips silence to improve speed').waitFor();
+    await page.getByRole('button', { name: 'Information about VAD Filter', exact: true }).click();
+    assert.equal(await page.getByText('Skips silence to improve speed').count(), 0);
     const password = page.locator('input[type="password"]');
     await page.getByRole('switch').nth(1).click();
     await page.getByLabel('Number of speakers').selectOption('2');
@@ -115,7 +134,7 @@ async function main() {
     assert.equal(records[0].resultText, 'Changed speech.');
     assert.equal(records[0].warning, 'Model access is not approved.');
     assert.deepEqual(errors, []);
-    console.log('UI PASS: settings tabs/accent, tooltip edges/portal/keyboard, view/edit/cancel/save, visible access errors, warning persistence, no runtime errors.');
+    console.log('UI PASS: compact settings tabs/info, model list, animated edit toolbar, tooltip edges, edit/save, visible errors, no runtime errors.');
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));

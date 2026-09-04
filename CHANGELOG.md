@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.5] - 2026-09-04
+
+### Changed
+- Replaced the wide Settings switcher with compact Transcription and Appearance tabs.
+- Moved explanatory setting notes behind explicit information buttons.
+- Animated the Edit toolbar transition and kept Save and Cancel hidden until text changes.
+- Removed Tiny and Base from selectable and downloadable models; Medium is now the fallback default.
+- Removed the Start and Settings shortcut labels from the title bar while keeping the Settings button.
+
 ## [1.1.0-beta.4] - 2026-09-04
 
 ### Added

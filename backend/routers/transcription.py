@@ -291,7 +291,7 @@ async def get_queue_state():
 @router.post("/upload")
 async def upload_audio(
     client_id: str = Form(...),
-    model_size: str = Form("base"),
+    model_size: str = Form("medium"),
     device: str = Form("auto"),
     compute_type: str = Form("auto"),
     hf_token: str = Form(""),

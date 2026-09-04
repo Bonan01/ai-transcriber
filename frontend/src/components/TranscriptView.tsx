@@ -40,6 +40,9 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
 
   const beginEditing = () => {
     if (!file || isActiveStatus(file.status)) return;
+    setExportOpen(false);
+    setShowSearch(false);
+    setSearchQuery("");
     setDraftSegments(file.segments.map(segment => ({ ...segment })));
     setDraftText(file.resultText);
     setEditMode(true);
@@ -302,7 +305,7 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
                   if (!editMode) beginEditing();
                   else if (!hasUnsavedChanges) discardEdits();
                 }}
-                className="h-9 px-3.5 rounded-lg text-[13.5px] font-medium flex items-center gap-2 transition hover:bg-[var(--bg-3)]"
+                className="h-9 w-[94px] px-3 rounded-lg text-[13.5px] font-medium flex items-center justify-center gap-2 transition-all duration-300 hover:bg-[var(--bg-3)]"
                 style={{
                   border:'1px solid var(--line)',
                   background: editMode ? 'color-mix(in oklch, var(--accent) 12%, var(--bg-2))' : 'var(--bg-2)',
@@ -313,10 +316,19 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
                 <Icon name="edit" size={13}/>
                 {editMode ? 'Editing' : 'Edit'}
               </button>
-              {hasUnsavedChanges && (
-                <>
+              <div
+                aria-hidden={!hasUnsavedChanges}
+                className="flex items-center gap-2 overflow-hidden transition-[max-width,opacity,transform] duration-300 ease-out"
+                style={{
+                  maxWidth: hasUnsavedChanges ? '176px' : '0px',
+                  opacity: hasUnsavedChanges ? 1 : 0,
+                  transform: hasUnsavedChanges ? 'translateX(0)' : 'translateX(8px)',
+                  pointerEvents: hasUnsavedChanges ? 'auto' : 'none',
+                }}
+              >
                   <button
                     onClick={discardEdits}
+                    tabIndex={hasUnsavedChanges ? 0 : -1}
                     className="h-9 px-3 rounded-lg text-[13px] font-medium transition hover:bg-[var(--bg-3)]"
                     style={{border:'1px solid var(--line)', background:'var(--bg-2)', color:'var(--text-dim)'}}
                   >
@@ -324,72 +336,86 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
                   </button>
                   <button
                     onClick={saveEdits}
+                    tabIndex={hasUnsavedChanges ? 0 : -1}
                     className="h-9 px-3.5 rounded-lg text-[13px] font-medium flex items-center gap-2 transition hover:brightness-110"
                     style={{background:'var(--accent)', color:'#fff'}}
                   >
                     <Icon name="check" size={13}/>
                     Save
                   </button>
-                </>
-              )}
+              </div>
             </>
           )}
-          {/* Search toggle */}
-          <button
-            onClick={toggleSearch}
-            className="w-9 h-9 rounded-lg flex items-center justify-center transition hover:bg-[var(--bg-3)]"
+          <div
+            aria-hidden={editMode}
+            className="flex items-center gap-2 transition-[max-width,opacity,transform] duration-300 ease-out"
             style={{
-              border: '1px solid var(--line)',
-              background: showSearch ? 'color-mix(in oklch, var(--accent) 12%, var(--bg-2))' : 'var(--bg-2)',
-              color: showSearch ? 'var(--accent)' : 'var(--text-dim)',
+              maxWidth: editMode ? '0px' : '180px',
+              opacity: editMode ? 0 : 1,
+              transform: editMode ? 'translateX(12px)' : 'translateX(0)',
+              overflow: editMode ? 'hidden' : 'visible',
+              pointerEvents: editMode ? 'none' : 'auto',
             }}
-            data-tip="Search (Ctrl+F)"
           >
-            <Icon name="search" size={15}/>
-          </button>
+            {/* Search toggle */}
+            <button
+              onClick={toggleSearch}
+              tabIndex={editMode ? -1 : 0}
+              className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition hover:bg-[var(--bg-3)]"
+              style={{
+                border: '1px solid var(--line)',
+                background: showSearch ? 'color-mix(in oklch, var(--accent) 12%, var(--bg-2))' : 'var(--bg-2)',
+                color: showSearch ? 'var(--accent)' : 'var(--text-dim)',
+              }}
+              data-tip="Search (Ctrl+F)"
+            >
+              <Icon name="search" size={15}/>
+            </button>
 
-          {/* Export */}
-          {file.status === 'done' && !editMode && (
-            <div ref={exportRef} className="relative">
-              <button
-                onClick={() => setExportOpen(o => !o)}
-                className="h-9 px-3.5 rounded-lg text-[13.5px] font-medium flex items-center gap-2 transition hover:bg-[var(--bg-3)]"
-                style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}
-              >
-                <Icon name="download" size={13}/>
-                Export
-                <Icon name="chevron-down" size={12} className="opacity-70"/>
-              </button>
-              {exportOpen && (
-                <div className="menu-pop absolute right-0 top-[calc(100%+6px)] z-20 rounded-lg overflow-hidden min-w-[210px] p-1 shadow-2xl"
-                     style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
-                  {[
-                    { fmt: 'txt' as const, label: 'Plain text',    ext: '.txt', kbd:'T' },
-                    { fmt: 'srt' as const, label: 'Subtitles SRT', ext: '.srt', kbd:'S' },
-                    { fmt: 'vtt' as const, label: 'Web VTT',       ext: '.vtt', kbd:'V' },
-                    { fmt: 'json' as const, label: 'JSON data',    ext: '.json', kbd:'J' },
-                  ].map(o => (
-                    <button key={o.fmt} onClick={() => doExport(o.fmt)}
-                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-left text-[13.5px] hover:bg-[var(--bg-3)] transition">
-                      <span className="flex items-center gap-2.5">
-                        <Icon name="file-doc" size={13} className="opacity-60"/>
-                        <span className="font-medium">{o.label}</span>
-                        <span className="mono text-[11.5px]" style={{color:'var(--text-mut)'}}>{o.ext}</span>
-                      </span>
-                      <span className="kbd">{o.kbd}</span>
+            {/* Export */}
+            {file.status === 'done' && (
+              <div ref={exportRef} className="relative shrink-0">
+                <button
+                  onClick={() => setExportOpen(o => !o)}
+                  tabIndex={editMode ? -1 : 0}
+                  className="h-9 px-3.5 rounded-lg text-[13.5px] font-medium flex items-center gap-2 transition hover:bg-[var(--bg-3)]"
+                  style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}
+                >
+                  <Icon name="download" size={13}/>
+                  Export
+                  <Icon name="chevron-down" size={12} className="opacity-70"/>
+                </button>
+                {exportOpen && (
+                  <div className="menu-pop absolute right-0 top-[calc(100%+6px)] z-20 rounded-lg overflow-hidden min-w-[210px] p-1 shadow-2xl"
+                       style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
+                    {[
+                      { fmt: 'txt' as const, label: 'Plain text',    ext: '.txt', kbd:'T' },
+                      { fmt: 'srt' as const, label: 'Subtitles SRT', ext: '.srt', kbd:'S' },
+                      { fmt: 'vtt' as const, label: 'Web VTT',       ext: '.vtt', kbd:'V' },
+                      { fmt: 'json' as const, label: 'JSON data',    ext: '.json', kbd:'J' },
+                    ].map(o => (
+                      <button key={o.fmt} onClick={() => doExport(o.fmt)}
+                        className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-left text-[13.5px] hover:bg-[var(--bg-3)] transition">
+                        <span className="flex items-center gap-2.5">
+                          <Icon name="file-doc" size={13} className="opacity-60"/>
+                          <span className="font-medium">{o.label}</span>
+                          <span className="mono text-[11.5px]" style={{color:'var(--text-mut)'}}>{o.ext}</span>
+                        </span>
+                        <span className="kbd">{o.kbd}</span>
+                      </button>
+                    ))}
+                    <div className="sec-divider my-1"/>
+                    <button onClick={copyToClipboard}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[13px] hover:bg-[var(--bg-3)] transition"
+                      style={{color:'var(--text-mut)'}}>
+                      <Icon name="copy" size={12}/>
+                      <span>Copy to clipboard</span>
                     </button>
-                  ))}
-                  <div className="sec-divider my-1"/>
-                  <button onClick={copyToClipboard}
-                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[13px] hover:bg-[var(--bg-3)] transition"
-                    style={{color:'var(--text-mut)'}}>
-                    <Icon name="copy" size={12}/>
-                    <span>Copy to clipboard</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

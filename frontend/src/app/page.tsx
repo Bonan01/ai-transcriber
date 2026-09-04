@@ -134,12 +134,6 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-2" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-            {/* Keyboard shortcut hint */}
-            <div className="hidden md:flex items-center gap-1 text-[12px] mono mr-2" style={{color:'var(--text-mut)'}}>
-              <span className="kbd">↵</span> start
-              <span className="mx-1 opacity-30">·</span>
-              <span className="kbd">Ctrl+,</span> settings
-            </div>
             <button
               onClick={() => setShowSettings(true)}
               className="gear-btn w-9 h-9 rounded-lg flex items-center justify-center transition hover:bg-[var(--bg-3)]"

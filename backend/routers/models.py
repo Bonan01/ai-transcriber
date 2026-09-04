@@ -9,7 +9,7 @@ from backend.config import MODELS_DIR
 
 router = APIRouter(prefix="/models", tags=["models"])
 
-KNOWN_MODELS = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
+KNOWN_MODELS = ["small", "medium", "large-v2", "large-v3"]
 REQUIRED_MODEL_FILES = ("config.json", "model.bin", "tokenizer.json")
 
 # In-progress download state: {model_id: {"progress": 0-100, "status": "downloading"|"done"|"error", "msg": ""}}
@@ -83,8 +83,6 @@ def _do_download(model_id: str):
 
         # Known approximate sizes in bytes for progress estimation
         APPROX_SIZES = {
-            "tiny":     75 * 1024 * 1024,
-            "base":     145 * 1024 * 1024,
             "small":    466 * 1024 * 1024,
             "medium":   1_500 * 1024 * 1024,
             "large-v2": 3_100 * 1024 * 1024,

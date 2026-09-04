@@ -116,8 +116,6 @@ export interface AppSettings {
 }
 
 export const KNOWN_MODELS = [
-  { id: "tiny",     name: "Tiny (Fastest, lowest accuracy)" },
-  { id: "base",     name: "Base (Fast, low accuracy)" },
   { id: "small",    name: "Small (Balanced)" },
   { id: "medium",   name: "Medium (Slow, high accuracy)" },
   { id: "large-v2", name: "Large v2 (Slow, high accuracy)" },
