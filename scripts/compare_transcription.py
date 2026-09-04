@@ -21,6 +21,8 @@ def main() -> int:
     parser.add_argument("--model", choices=("medium", "large-v2"))
     parser.add_argument("--speaker-count", type=int, default=0)
     parser.add_argument("--accuracy-mode", choices=("standard", "high"), default="standard")
+    parser.add_argument("--vad", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--vad-threshold", type=float, default=0.5)
     parser.add_argument("--offline", action="store_true", help="Use the already-downloaded speaker model without a token")
     parser.add_argument("--speaker-models-dir", type=Path)
     args = parser.parse_args()
@@ -38,7 +40,7 @@ def main() -> int:
         transcription.DIARIZATION_MODELS_DIR = str(args.speaker_models_dir.resolve())
     token = getpass.getpass("Hugging Face token (not saved): ").strip() if args.speakers and not args.offline else ""
     results = []
-    cases = [(args.model or "medium", True, 0.5)] if args.speakers or args.model else [
+    cases = [(args.model or "medium", args.vad, args.vad_threshold)] if args.speakers or args.model else [
         (model, vad, threshold)
         for model in ("medium", "large-v2")
         for vad, threshold in ((True, 0.5), (True, 0.35), (False, 0.5))

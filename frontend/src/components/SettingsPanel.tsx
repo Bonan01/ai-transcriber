@@ -6,6 +6,8 @@ import { KNOWN_MODELS, ModelInfo, CudaInfo, AccentColor, ThemeMode, AccuracyMode
 import { api } from "@/lib/api";
 import { ConfirmModal } from "./ConfirmModal";
 
+type SettingsTab = "processing" | "appearance";
+
 interface Props {
   modelSize: string; setModelSize: (v: string) => void;
   language: string; setLanguage: (v: string) => void;
@@ -51,6 +53,7 @@ export function SettingsPanel({
   const [spinning, setSpinning] = useState(false);
   const [checkingAccess, setCheckingAccess] = useState(false);
   const [accessMessage, setAccessMessage] = useState<{ message: string; error: boolean } | null>(null);
+  const [activeTab, setActiveTab] = useState<SettingsTab>("processing");
   const accessRequest = useRef(0);
   const sseRefs = useRef<Record<string, EventSource>>({});
 
@@ -192,7 +195,34 @@ export function SettingsPanel({
           </button>
         </div>
 
+        <div role="tablist" aria-label="Settings categories" className="px-6 py-3 flex gap-1 border-b shrink-0" style={{borderColor:'var(--line)'}}>
+          {([
+            { id: "processing" as SettingsTab, label: "Processing", icon: "cpu" },
+            { id: "appearance" as SettingsTab, label: "Appearance", icon: "sun" },
+          ]).map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className="flex-1 h-9 rounded-md text-[12.5px] font-medium flex items-center justify-center gap-2 transition"
+              style={{
+                background: activeTab === tab.id ? 'var(--bg-3)' : 'transparent',
+                color: activeTab === tab.id ? 'var(--text)' : 'var(--text-mut)',
+                border: `1px solid ${activeTab === tab.id ? 'var(--line-2)' : 'transparent'}`,
+              }}
+            >
+              <Icon name={tab.icon} size={12}/>
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-7 custom-scrollbar">
+
+          {activeTab === "processing" && (
+            <>
 
           {/* Transcription */}
           <Section title="Transcription">
@@ -357,8 +387,12 @@ export function SettingsPanel({
             </div>
           </Section>
 
+            </>
+          )}
+
           {/* Appearance */}
-          <Section title="Appearance">
+          {activeTab === "appearance" && (
+            <Section title="Appearance">
             <Row label="Theme">
               <div className="flex gap-1 p-1 rounded-md" style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
                 {([
@@ -377,10 +411,12 @@ export function SettingsPanel({
                 ))}
               </div>
             </Row>
-            <Row label="Accent">
+            <Row label="Accent color">
               <div className="flex gap-2.5 items-center flex-wrap">
                 {ACCENT_OPTIONS.map(c => (
                   <button key={c.id} onClick={() => setAccent(c.id)}
+                    aria-label={`${c.id} accent`}
+                    aria-pressed={accent === c.id}
                     className="swatch w-7 h-7 rounded-full flex items-center justify-center"
                     style={{
                       background: c.color,
@@ -391,9 +427,12 @@ export function SettingsPanel({
                 ))}
               </div>
             </Row>
-          </Section>
+            </Section>
+          )}
 
           {/* System */}
+          {activeTab === "processing" && (
+            <>
           <Section title="System" right={
             <button onClick={handleRefreshClick} data-tip="Refresh" className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--text-dim)'}}>
               <span className={spinning ? 'spin inline-flex' : 'inline-flex'}><Icon name="refresh" size={12}/></span>
@@ -475,6 +514,8 @@ export function SettingsPanel({
               })}
             </div>
           </Section>
+            </>
+          )}
 
           <div className="text-center text-[12px] mono pt-2 pb-1" style={{color:'var(--text-mut)'}}>
             AiTranscriber · local-first · no telemetry

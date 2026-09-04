@@ -84,6 +84,14 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.locator('[data-tip="Settings (Ctrl+,)"]').click();
     await page.waitForTimeout(400); // wait for the settings slide-in transition
+    assert.equal(await page.getByRole('heading', { name: 'Appearance', exact: true }).count(), 0);
+    await page.getByRole('tab', { name: 'Appearance', exact: true }).click();
+    await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
+    assert.equal(await page.getByText('Model Size', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'rose accent', exact: true }).click();
+    await page.screenshot({ path: path.join(artifacts, 'appearance-tab.png') });
+    await page.getByRole('tab', { name: 'Processing', exact: true }).click();
+    await page.getByText('Model Size', { exact: true }).waitFor();
     await page.getByLabel('Processing mode').selectOption('high');
     await page.getByText('Retries uncertain or repetitive fragments').waitFor();
     assert.equal(await page.locator('input[type="range"]').first().isDisabled(), true);
@@ -103,10 +111,11 @@ async function main() {
     const savedSettings = await page.evaluate(() => JSON.parse(localStorage.getItem('ai_transcriber_settings')));
     assert.equal(savedSettings.accuracyMode, 'high');
     assert.equal(savedSettings.speakerCount, 2);
+    assert.equal(savedSettings.accent, 'rose');
     assert.equal(records[0].resultText, 'Changed speech.');
     assert.equal(records[0].warning, 'Model access is not approved.');
     assert.deepEqual(errors, []);
-    console.log('UI PASS: tooltip edges/portal/keyboard, view/edit/cancel/save, visible access errors, warning persistence, no runtime errors.');
+    console.log('UI PASS: settings tabs/accent, tooltip edges/portal/keyboard, view/edit/cancel/save, visible access errors, warning persistence, no runtime errors.');
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));
