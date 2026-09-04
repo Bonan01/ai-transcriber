@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.6] - 2026-09-04
+
+### Changed
+- Made Settings sections collapsible with compact chevron controls.
+- Moved System below Models at the bottom of the Transcription tab.
+
 ## [1.1.0-beta.5] - 2026-09-04
 
 ### Changed

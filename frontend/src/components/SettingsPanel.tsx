@@ -225,13 +225,13 @@ export function SettingsPanel({
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-7 custom-scrollbar">
+        <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-4 custom-scrollbar">
 
           {activeTab === "processing" && (
             <>
 
           {/* Transcription */}
-          <Section title="Transcription">
+          <Section title="Transcription" defaultOpen>
             <Row label="Model Size">
               <Select value={modelSize} onChange={setModelSize}
                 options={KNOWN_MODELS.map(m => ({ value: m.id, label: m.name }))}/>
@@ -424,7 +424,7 @@ export function SettingsPanel({
 
           {/* Appearance */}
           {activeTab === "appearance" && (
-            <Section title="Appearance">
+            <Section title="Appearance" defaultOpen>
             <Row label="Theme">
               <div className="flex gap-1 p-1 rounded-md" style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
                 {([
@@ -462,32 +462,8 @@ export function SettingsPanel({
             </Section>
           )}
 
-          {/* System */}
           {activeTab === "processing" && (
             <>
-          <Section title="System" right={
-            <button onClick={handleRefreshClick} data-tip="Refresh" className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--text-dim)'}}>
-              <span className={spinning ? 'spin inline-flex' : 'inline-flex'}><Icon name="refresh" size={12}/></span>
-            </button>
-          }>
-            <div className="flex flex-col gap-2.5">
-              <SysRow k="App Version" v={`v${appVersion}`} />
-              <SysRow k="CUDA Device" v={cudaInfo.has_cuda ? 'Detected' : 'Not detected'} bad={!cudaInfo.has_cuda} />
-              <SysRow k="CUDA Runtime" v={cudaInfo.has_cublas_pip ? 'Available' : 'Not available'} bad={!cudaInfo.has_cublas_pip} />
-              <SysRow k="Diarization" v={cudaInfo.has_diarization ? 'Available' : 'Optional'} />
-              {!cudaInfo.has_cublas_pip && cudaInfo.can_install_cuda && (
-                <button onClick={handleInstallCuda} className="mt-1 h-9 px-3 rounded-md text-[12px] font-medium flex items-center justify-center gap-2 transition hover:bg-[var(--bg-3)]"
-                  style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)'}}>
-                  <Icon name="cpu" size={12}/>
-                  Install CUDA Libraries
-                </button>
-              )}
-              {systemMessage && (
-                <div className="text-[11.5px] mono leading-relaxed" style={{color:'var(--text-mut)'}}>{systemMessage}</div>
-              )}
-            </div>
-          </Section>
-
           {/* Models */}
           <Section title="Models">
             <div className="flex flex-col gap-1">
@@ -546,6 +522,30 @@ export function SettingsPanel({
               })}
             </div>
           </Section>
+
+          {/* System */}
+          <Section title="System" right={
+            <button onClick={handleRefreshClick} data-tip="Refresh" className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--text-dim)'}}>
+              <span className={spinning ? 'spin inline-flex' : 'inline-flex'}><Icon name="refresh" size={12}/></span>
+            </button>
+          }>
+            <div className="flex flex-col gap-2.5">
+              <SysRow k="App Version" v={`v${appVersion}`} />
+              <SysRow k="CUDA Device" v={cudaInfo.has_cuda ? 'Detected' : 'Not detected'} bad={!cudaInfo.has_cuda} />
+              <SysRow k="CUDA Runtime" v={cudaInfo.has_cublas_pip ? 'Available' : 'Not available'} bad={!cudaInfo.has_cublas_pip} />
+              <SysRow k="Diarization" v={cudaInfo.has_diarization ? 'Available' : 'Optional'} />
+              {!cudaInfo.has_cublas_pip && cudaInfo.can_install_cuda && (
+                <button onClick={handleInstallCuda} className="mt-1 h-9 px-3 rounded-md text-[12px] font-medium flex items-center justify-center gap-2 transition hover:bg-[var(--bg-3)]"
+                  style={{background:'var(--bg-2)', border:'1px solid var(--line)', color:'var(--text)'}}>
+                  <Icon name="cpu" size={12}/>
+                  Install CUDA Libraries
+                </button>
+              )}
+              {systemMessage && (
+                <div className="text-[11.5px] mono leading-relaxed" style={{color:'var(--text-mut)'}}>{systemMessage}</div>
+              )}
+            </div>
+          </Section>
             </>
           )}
 
@@ -568,14 +568,53 @@ export function SettingsPanel({
   );
 }
 
-function Section({ title, right, children }: { title: string, right?: React.ReactNode, children: React.ReactNode }) {
+function Section({
+  title,
+  right,
+  children,
+  defaultOpen = false,
+}: {
+  title: string;
+  right?: React.ReactNode;
+  children: React.ReactNode;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+
   return (
     <section>
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="text-[12px] mono uppercase tracking-[0.12em] font-semibold" style={{color:'var(--text-dim)'}}>{title}</h3>
+      <div className="flex items-center justify-between min-h-7">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(current => !current)}
+          className="group flex items-center gap-1.5 py-1 text-left rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+        >
+          <h3 className="text-[12px] mono uppercase tracking-[0.12em] font-semibold" style={{color:'var(--text-dim)'}}>{title}</h3>
+          <span
+            className={`inline-flex transition-transform duration-200 ${open ? '' : '-rotate-90'}`}
+            style={{color:'var(--accent)'}}
+          >
+            <Icon name="chevron-down" size={11}/>
+          </span>
+        </button>
         {right}
       </div>
-      <div className="flex flex-col gap-3.5">{children}</div>
+      <div
+        aria-hidden={!open}
+        inert={!open}
+        className="grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out"
+        style={{
+          gridTemplateRows: open ? '1fr' : '0fr',
+          opacity: open ? 1 : 0,
+          marginTop: open ? '0.75rem' : 0,
+          visibility: open ? 'visible' : 'hidden',
+        }}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div className="flex flex-col gap-3.5">{children}</div>
+        </div>
+      </div>
     </section>
   );
 }

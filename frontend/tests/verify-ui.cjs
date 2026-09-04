@@ -96,6 +96,23 @@ async function main() {
     await page.waitForTimeout(400); // wait for the settings slide-in transition
     assert.equal(await page.getByText('start', { exact: true }).count(), 0);
     assert.equal(await page.getByRole('heading', { name: 'Appearance', exact: true }).count(), 0);
+    const transcriptionSection = page.getByRole('button', { name: 'Transcription', exact: true });
+    const hardwareSection = page.getByRole('button', { name: 'Hardware', exact: true });
+    const modelsSection = page.getByRole('button', { name: 'Models', exact: true });
+    const systemSection = page.getByRole('button', { name: 'System', exact: true });
+    assert.equal(await transcriptionSection.getAttribute('aria-expanded'), 'true');
+    assert.equal(await hardwareSection.getAttribute('aria-expanded'), 'false');
+    assert.equal(await modelsSection.getAttribute('aria-expanded'), 'false');
+    assert.equal(await systemSection.getAttribute('aria-expanded'), 'false');
+    const modelsPosition = await modelsSection.boundingBox();
+    const systemPosition = await systemSection.boundingBox();
+    assert(modelsPosition && systemPosition && systemPosition.y > modelsPosition.y, 'System should be below Models');
+    assert.equal(await page.getByText('Hardware Device', { exact: true }).isVisible(), false);
+    await hardwareSection.click();
+    await page.getByText('Hardware Device', { exact: true }).waitFor();
+    assert.equal(await hardwareSection.getAttribute('aria-expanded'), 'true');
+    await hardwareSection.click();
+    await page.screenshot({ path: path.join(artifacts, 'settings-sections.png') });
     await page.getByRole('tab', { name: 'Appearance', exact: true }).click();
     await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
     assert.equal(await page.getByText('Model Size', { exact: true }).count(), 0);
@@ -111,10 +128,12 @@ async function main() {
     await page.getByText('Retries uncertain or repetitive fragments').waitFor();
     assert.equal(await page.locator('input[type="range"]').first().isDisabled(), true);
     await page.screenshot({ path: path.join(artifacts, 'accuracy-mode.png') });
+    await page.getByRole('button', { name: 'Voice Activity Detection', exact: true }).click();
     await page.getByRole('button', { name: 'Information about VAD Filter', exact: true }).click();
     await page.getByText('Skips silence to improve speed').waitFor();
     await page.getByRole('button', { name: 'Information about VAD Filter', exact: true }).click();
     assert.equal(await page.getByText('Skips silence to improve speed').count(), 0);
+    await page.getByRole('button', { name: 'Speaker Recognition', exact: true }).click();
     const password = page.locator('input[type="password"]');
     await page.getByRole('switch').nth(1).click();
     await page.getByLabel('Number of speakers').selectOption('2');
@@ -134,7 +153,7 @@ async function main() {
     assert.equal(records[0].resultText, 'Changed speech.');
     assert.equal(records[0].warning, 'Model access is not approved.');
     assert.deepEqual(errors, []);
-    console.log('UI PASS: compact settings tabs/info, model list, animated edit toolbar, tooltip edges, edit/save, visible errors, no runtime errors.');
+    console.log('UI PASS: collapsible settings, compact tabs/info, model list, animated edit toolbar, tooltip edges, edit/save, visible errors, no runtime errors.');
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));
