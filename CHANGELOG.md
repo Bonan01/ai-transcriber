@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.7] - 2026-09-05
+
+### Fixed
+- Limited collapsible arrows to Models and System; all other settings remain fully visible.
+
 ## [1.1.0-beta.6] - 2026-09-04
 
 ### Changed

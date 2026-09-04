@@ -225,13 +225,13 @@ export function SettingsPanel({
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-4 custom-scrollbar">
+        <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-7 custom-scrollbar">
 
           {activeTab === "processing" && (
             <>
 
           {/* Transcription */}
-          <Section title="Transcription" defaultOpen>
+          <Section title="Transcription">
             <Row label="Model Size">
               <Select value={modelSize} onChange={setModelSize}
                 options={KNOWN_MODELS.map(m => ({ value: m.id, label: m.name }))}/>
@@ -424,7 +424,7 @@ export function SettingsPanel({
 
           {/* Appearance */}
           {activeTab === "appearance" && (
-            <Section title="Appearance" defaultOpen>
+            <Section title="Appearance">
             <Row label="Theme">
               <div className="flex gap-1 p-1 rounded-md" style={{background:'var(--bg-2)', border:'1px solid var(--line)'}}>
                 {([
@@ -465,7 +465,7 @@ export function SettingsPanel({
           {activeTab === "processing" && (
             <>
           {/* Models */}
-          <Section title="Models">
+          <Section title="Models" collapsible>
             <div className="flex flex-col gap-1">
               {models.map(m => {
                 const isDownloading = downloading[m.id];
@@ -524,7 +524,7 @@ export function SettingsPanel({
           </Section>
 
           {/* System */}
-          <Section title="System" right={
+          <Section title="System" collapsible right={
             <button onClick={handleRefreshClick} data-tip="Refresh" className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--text-dim)'}}>
               <span className={spinning ? 'spin inline-flex' : 'inline-flex'}><Icon name="refresh" size={12}/></span>
             </button>
@@ -572,49 +572,57 @@ function Section({
   title,
   right,
   children,
-  defaultOpen = false,
+  collapsible = false,
 }: {
   title: string;
   right?: React.ReactNode;
   children: React.ReactNode;
-  defaultOpen?: boolean;
+  collapsible?: boolean;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(!collapsible);
 
   return (
     <section>
-      <div className="flex items-center justify-between min-h-7">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(current => !current)}
-          className="group flex items-center gap-1.5 py-1 text-left rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-        >
-          <h3 className="text-[12px] mono uppercase tracking-[0.12em] font-semibold" style={{color:'var(--text-dim)'}}>{title}</h3>
-          <span
-            className={`inline-flex transition-transform duration-200 ${open ? '' : '-rotate-90'}`}
-            style={{color:'var(--accent)'}}
+      <div className={`flex items-center justify-between ${collapsible ? 'min-h-7' : 'mb-3'}`}>
+        {collapsible ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen(current => !current)}
+            className="group flex items-center gap-1.5 py-1 text-left rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           >
-            <Icon name="chevron-down" size={11}/>
-          </span>
-        </button>
+            <h3 className="text-[12px] mono uppercase tracking-[0.12em] font-semibold" style={{color:'var(--text-dim)'}}>{title}</h3>
+            <span
+              className={`inline-flex transition-transform duration-200 ${open ? '' : '-rotate-90'}`}
+              style={{color:'var(--accent)'}}
+            >
+              <Icon name="chevron-down" size={11}/>
+            </span>
+          </button>
+        ) : (
+          <h3 className="text-[12px] mono uppercase tracking-[0.12em] font-semibold" style={{color:'var(--text-dim)'}}>{title}</h3>
+        )}
         {right}
       </div>
-      <div
-        aria-hidden={!open}
-        inert={!open}
-        className="grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out"
-        style={{
-          gridTemplateRows: open ? '1fr' : '0fr',
-          opacity: open ? 1 : 0,
-          marginTop: open ? '0.75rem' : 0,
-          visibility: open ? 'visible' : 'hidden',
-        }}
-      >
-        <div className="min-h-0 overflow-hidden">
-          <div className="flex flex-col gap-3.5">{children}</div>
+      {collapsible ? (
+        <div
+          aria-hidden={!open}
+          inert={!open}
+          className="grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out"
+          style={{
+            gridTemplateRows: open ? '1fr' : '0fr',
+            opacity: open ? 1 : 0,
+            marginTop: open ? '0.75rem' : 0,
+            visibility: open ? 'visible' : 'hidden',
+          }}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div className="flex flex-col gap-3.5">{children}</div>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-col gap-3.5">{children}</div>
+      )}
     </section>
   );
 }
