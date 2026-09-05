@@ -67,6 +67,28 @@ export default function Home() {
     });
   };
 
+  const handleRetranscribe = (localId: string, replacementFile?: File) => {
+    if (settings.diarizationEnabled && !settings.hfToken.trim()) {
+      if (replacementFile) queue.replaceSourceFile(localId, replacementFile);
+      setShowSettings(true);
+      return;
+    }
+    void queue.retranscribeFile(localId, {
+      modelSize: settings.modelSize,
+      language: settings.language,
+      temperature: settings.temperature,
+      device: settings.device,
+      computeType: settings.computeType,
+      hfToken: settings.hfToken,
+      numWorkers: settings.numWorkers,
+      vadFilter: settings.vadFilter,
+      vadThreshold: settings.vadThreshold,
+      diarizationEnabled: settings.diarizationEnabled,
+      accuracyMode: settings.accuracyMode,
+      speakerCount: settings.speakerCount,
+    }, replacementFile);
+  };
+
   const callWindowApi = (action: "minimize_window" | "toggle_maximize_window" | "close_window") => {
     void window.pywebview?.api[action]();
   };
@@ -183,6 +205,7 @@ export default function Home() {
               const file = queue.filesQueue.find(f => f.localId === id);
               if (file) queue.cancelOrRemove(file);
             }}
+            onRetranscribe={handleRetranscribe}
             onClear={queue.clearQueue}
             queuePaused={queue.isQueuePaused}
             setQueuePaused={queue.togglePause}

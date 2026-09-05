@@ -10,9 +10,11 @@ interface FileCardProps {
   active: boolean;
   onSelect: () => void;
   onRemove: () => void;
+  onRetranscribe: (replacementFile?: File) => void;
 }
 
-function FileCard({ file, active, onSelect, onRemove }: FileCardProps) {
+function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCardProps) {
+  const replacementInputRef = useRef<HTMLInputElement>(null);
   const statusMap = {
     queued:        { label: 'Queued',        color: 'var(--text-mut)' },
     transcribing:  { label: 'Transcribing',  color: 'var(--accent)'   },
@@ -74,14 +76,48 @@ function FileCard({ file, active, onSelect, onRemove }: FileCardProps) {
             </span>
           </div>
         </div>
-        <button
-          onClick={(e) => { e.stopPropagation(); onRemove(); }}
-          className="x-btn w-6 h-6 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)] shrink-0"
-          style={{color:'var(--text-dim)'}}
-          data-tip={isWorking ? "Cancel" : "Remove"}
-        >
-          <Icon name="x" size={12}/>
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {file.status === 'done' && (
+            <>
+              <button
+                type="button"
+                aria-label={file.file.size > 0 ? 'Transcribe again' : 'Choose source file and transcribe again'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (file.file.size > 0) onRetranscribe();
+                  else replacementInputRef.current?.click();
+                }}
+                className="card-action-btn w-6 h-6 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]"
+                style={{color:'var(--accent)'}}
+                data-tip={file.file.size > 0 ? 'Transcribe again' : 'Choose source and transcribe again'}
+              >
+                <Icon name="refresh" size={12}/>
+              </button>
+              <input
+                ref={replacementInputRef}
+                type="file"
+                accept=".mp3,.wav,.m4a,.flac,.ogg,.mp4,audio/*,video/mp4"
+                className="hidden"
+                onClick={(event) => event.stopPropagation()}
+                onChange={(event) => {
+                  const replacementFile = event.target.files?.[0];
+                  if (replacementFile) onRetranscribe(replacementFile);
+                  event.target.value = '';
+                }}
+              />
+            </>
+          )}
+          <button
+            type="button"
+            aria-label={isWorking ? 'Cancel transcription' : 'Remove file'}
+            onClick={(e) => { e.stopPropagation(); onRemove(); }}
+            className="card-action-btn w-6 h-6 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]"
+            style={{color:'var(--text-dim)'}}
+            data-tip={isWorking ? "Cancel" : "Remove"}
+          >
+            <Icon name="x" size={12}/>
+          </button>
+        </div>
       </div>
       {isWorking && (
         <div className="mt-2 h-[3px] rounded-full overflow-hidden" style={{background:'var(--bg-3)'}}>
@@ -114,6 +150,7 @@ interface QueuePanelProps {
   onSelect: (id: string) => void;
   onAdd: (files: File[]) => void;
   onRemove: (id: string) => void;
+  onRetranscribe: (id: string, replacementFile?: File) => void;
   onClear: () => void;
   queuePaused: boolean;
   setQueuePaused: () => void;
@@ -127,6 +164,7 @@ export function QueuePanel({
   onSelect,
   onAdd,
   onRemove,
+  onRetranscribe,
   onClear,
   queuePaused,
   setQueuePaused,
@@ -234,7 +272,8 @@ export function QueuePanel({
           <ul className="flex flex-col gap-1">
             {files.map(f => (
               <FileCard key={f.localId} file={f} active={f.localId === selectedId}
-                        onSelect={() => onSelect(f.localId)} onRemove={() => onRemove(f.localId)} />
+                        onSelect={() => onSelect(f.localId)} onRemove={() => onRemove(f.localId)}
+                        onRetranscribe={(replacementFile) => onRetranscribe(f.localId, replacementFile)} />
             ))}
           </ul>
         )}

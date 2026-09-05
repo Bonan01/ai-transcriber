@@ -224,9 +224,10 @@ input[type=range]::-webkit-slider-thumb {
 input[type=range]::-moz-range-track { height: 4px; background: var(--line-2); border-radius: 99px; }
 input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--text); border: none; }
 
-/* card hover for delete */
-.file-card .x-btn { opacity: 0; transition: opacity .12s ease; }
-.file-card:hover .x-btn { opacity: 1; }
+/* queue actions stay quiet until the card is hovered or keyboard-focused */
+.file-card .card-action-btn { opacity: 0; transition: opacity .12s ease; }
+.file-card:hover .card-action-btn,
+.file-card:focus-within .card-action-btn { opacity: 1; }
 
 /* Tooltips are portalled to body and positioned inside the viewport. */
 .app-tooltip {

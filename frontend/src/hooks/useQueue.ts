@@ -210,6 +210,57 @@ export function useQueue(clientId: string) {
     }));
   }, [filesQueue, clientId]);
 
+  const replaceSourceFile = useCallback((localId: string, replacementFile: File) => {
+    setFilesQueue(previous => previous.map(file =>
+      file.localId === localId ? { ...file, file: replacementFile } : file
+    ));
+  }, []);
+
+  const retranscribeFile = useCallback(async (
+    localId: string,
+    settings: Omit<UploadPayload, "file" | "clientId">,
+    replacementFile?: File,
+  ) => {
+    const queuedFile = filesQueue.find(file => file.localId === localId);
+    if (!queuedFile) return;
+
+    const sourceFile = replacementFile ?? queuedFile.file;
+    if (sourceFile.size === 0) return;
+
+    setFilesQueue(previous => previous.map(file =>
+      file.localId === localId
+        ? {
+            ...file,
+            backendId: undefined,
+            file: sourceFile,
+            status: "queued" as TranscriptionStatus,
+            message: "Uploading...",
+            resultText: "",
+            segments: [],
+            warning: undefined,
+            detectedLanguage: undefined,
+            duration: undefined,
+            processingStartedAt: undefined,
+            processingEndedAt: undefined,
+          }
+        : file
+    ));
+
+    try {
+      const response = await api.uploadFile({ ...settings, file: sourceFile, clientId });
+      setFilesQueue(previous => previous.map(file =>
+        file.localId === localId
+          ? { ...file, backendId: response.file_id, status: "queued", message: "In queue..." }
+          : file
+      ));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to upload";
+      setFilesQueue(previous => previous.map(file =>
+        file.localId === localId ? { ...file, status: "error", message } : file
+      ));
+    }
+  }, [filesQueue, clientId]);
+
   const cancelOrRemove = useCallback(async (queuedFile: QueuedFile) => {
     if (isActiveStatus(queuedFile.status) && queuedFile.backendId) {
       await api.cancelTask(queuedFile.backendId);
@@ -268,6 +319,8 @@ export function useQueue(clientId: string) {
     addFiles,
     applyProgress,
     transcribeAll,
+    replaceSourceFile,
+    retranscribeFile,
     cancelOrRemove,
     clearQueue,
     togglePause,

@@ -43,6 +43,7 @@ async function main() {
       else if (endpoint === '/system/cuda') data = { has_cuda: true, has_cublas_pip: true, has_diarization: true, is_frozen: true };
       else if (endpoint === '/system/version') data = { version: 'test' };
       else if (endpoint === '/models') data = [];
+      else if (endpoint === '/upload' && request.method() === 'POST') data = { file_id: 'retry-task' };
       else if (endpoint === '/system/diarization/check') {
         await route.fulfill({ status: 400, json: { detail: 'The Hugging Face token is invalid or expired.' }, headers: { 'access-control-allow-origin': '*' } });
         return;
@@ -148,8 +149,23 @@ async function main() {
     assert.equal(savedSettings.accent, 'rose');
     assert.equal(records[0].resultText, 'Changed speech.');
     assert.equal(records[0].warning, 'Model access is not approved.');
+    const retranscribeButton = page.getByRole('button', { name: 'Choose source file and transcribe again', exact: true });
+    await retranscribeButton.waitFor();
+    await page.locator('.file-card').hover();
+    await page.screenshot({ path: path.join(artifacts, 'retranscribe-button.png') });
+    const chooserPromise = page.waitForEvent('filechooser');
+    await retranscribeButton.click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles({
+      name: 'Test recording.mp4',
+      mimeType: 'video/mp4',
+      buffer: Buffer.from('replacement-video'),
+    });
+    await page.getByText('Queued', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Transcribe again', exact: true }).count(), 0);
+    await page.screenshot({ path: path.join(artifacts, 'retranscribe-action.png') });
     assert.deepEqual(errors, []);
-    console.log('UI PASS: Models/System accordions, compact tabs/info, model list, animated edit toolbar, tooltip edges, edit/save, visible errors, no runtime errors.');
+    console.log('UI PASS: retranscription action, Models/System accordions, compact tabs/info, animated edit toolbar, tooltip edges, edit/save, visible errors, no runtime errors.');
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));
