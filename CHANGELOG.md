@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-09-05
+
+### Added
+- Added optional local speaker recognition with `Speaker 1`, `Speaker 2`, ... labels, model-access checks, and an exact speaker-count setting.
+- Added an explicit transcript edit mode with Save and Cancel actions that appear only after a change.
+- Added a queue-card action to transcribe completed files again with the current settings.
+- Added Standard and More accurate processing modes, adjustable VAD, persistent transcript history, and reconnect recovery.
+
+### Changed
+- Reorganized Settings into compact Transcription and Appearance tabs, with on-demand information hints and collapsible Models/System sections.
+- Added smooth toolbar transitions and a dark frameless desktop title bar.
+- Removed Tiny and Base from the selectable model list; Medium is the default fallback.
+- Updated Next.js and its transitive dependencies to versions with no known npm audit vulnerabilities.
+
+### Fixed
+- Preserved transcription state and warnings across progress events, restarts, and WebSocket reconnects.
+- Improved speaker-to-word alignment while retaining the transcript if diarization fails.
+- Hardened uploads, worker cleanup, CUDA detection, packaged paths, subtitle timestamps, and tooltip placement.
+- Prevented a stale queue snapshot from selecting or recovering the wrong local item.
+
 ## [1.1.0-beta.8] - 2026-09-05
 
 ### Added

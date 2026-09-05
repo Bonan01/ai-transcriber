@@ -31,7 +31,7 @@ AI Transcriber is a desktop application that transcribes audio and video files *
 - 🔔 **System tray** — runs in background, notifies on completion
 - 💾 **Persistent transcript history** — completed transcripts and edits are stored in local app data
 - 📤 **Export formats** — save as `.txt`, `.srt`, `.vtt`, or `.json`
-- 🗣️ **Speaker diarization** — optional when running from source with the diarization dependencies
+- 🗣️ **Speaker recognition** — bundled in desktop releases and optional to enable per transcription
 
 ---
 

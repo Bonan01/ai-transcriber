@@ -31,6 +31,6 @@ def _read_version() -> str:
 
 
 # Fallback for PyInstaller builds — bump_version.py keeps this in sync
-_FALLBACK_VERSION = "1.1.0-beta.8"
+_FALLBACK_VERSION = "1.1.0"
 
 __version__ = _read_version()

@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   HistoryRecord,
   ProgressData,
@@ -60,9 +60,14 @@ function readLegacyResults(): HistoryRecord[] {
 
 export function useQueue(clientId: string) {
   const [filesQueue, setFilesQueue] = useState<QueuedFile[]>([]);
+  const filesQueueRef = useRef(filesQueue);
   const [selectedLocalId, setSelectedLocalId] = useState<string | null>(null);
   const [isQueuePaused, setIsQueuePaused] = useState(false);
   const [historyReady, setHistoryReady] = useState(false);
+
+  useEffect(() => {
+    filesQueueRef.current = filesQueue;
+  }, [filesQueue]);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,7 +124,7 @@ export function useQueue(clientId: string) {
   }, []);
 
   const applyProgress = useCallback((data: ProgressData) => {
-    const recoveredLocalId = filesQueue.find(file => file.backendId === data.file_id)?.localId
+    const recoveredLocalId = filesQueueRef.current.find(file => file.backendId === data.file_id)?.localId
       ?? `backend-${data.file_id}`;
     setFilesQueue(previous => {
       const matchingFile = previous.find(queuedFile => queuedFile.backendId === data.file_id);
@@ -172,7 +177,7 @@ export function useQueue(clientId: string) {
     if (data.event === "snapshot") {
       setSelectedLocalId(previous => previous ?? recoveredLocalId);
     }
-  }, [filesQueue]);
+  }, []);
 
   const transcribeAll = useCallback(async (settings: Omit<UploadPayload, "file" | "clientId">) => {
     const idleFiles = filesQueue.filter(file => file.status === "idle" || file.status === "error");
