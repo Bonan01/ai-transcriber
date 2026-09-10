@@ -5,6 +5,7 @@ import time
 import multiprocessing
 import ctypes
 import logging
+import asyncio
 
 logger = logging.getLogger(__name__)
 SERVER_URL = "http://127.0.0.1:8000"
@@ -51,6 +52,8 @@ import webview
 from backend.main import app as fastapi_app
 import pystray
 from PIL import Image, ImageDraw
+
+_server = None
 
 
 def get_base_dir() -> str:
@@ -161,10 +164,91 @@ class Api:
                 return False
         return False
 
+    def select_media_files(self, allow_multiple=True):
+        """Open local recordings in place; only native-dialog paths are accepted."""
+        from backend.routers import media
+
+        if not self._window or media.server_loop is None:
+            raise RuntimeError("The application is not ready. Try again in a moment.")
+        try:
+            dialog_type = webview.FileDialog.OPEN
+        except AttributeError:
+            dialog_type = webview.OPEN_DIALOG
+        result = self._window.create_file_dialog(
+            dialog_type, allow_multiple=bool(allow_multiple),
+            file_types=('Audio and video (*.mp3;*.wav;*.m4a;*.flac;*.ogg;*.mp4;*.mkv;*.mka;*.mov)',),
+        )
+        if not result:
+            return []
+        paths = list(result) if isinstance(result, (list, tuple)) else [result]
+        loop = media.server_loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("The application is closing. Open the file again after restarting.")
+        return asyncio.run_coroutine_threadsafe(media.begin_local_files(paths), loop).result()
+
+    def open_audio_folder(self, cache_id=None):
+        from backend.routers.media import audio_store
+        if cache_id:
+            record = audio_store.load(cache_id)
+            if record:
+                os.startfile(os.path.dirname(record["audio_path"]))
+                return True
+        audio_store.root.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(audio_store.root))
+        return True
+
+    def _on_native_drop(self, event):
+        """Only OS-provided paths from pywebview's native drop event are accepted."""
+        import json
+        from backend.routers import media
+        files = event.get("dataTransfer", {}).get("files", [])
+        paths = [file["pywebviewFullPath"] for file in files if file.get("pywebviewFullPath")]
+        if not paths or not media.server_loop:
+            return
+        selections = asyncio.run_coroutine_threadsafe(media.begin_local_files(paths), media.server_loop).result()
+        payload = json.dumps(selections, ensure_ascii=True)
+        self._window.evaluate_js(f"window.dispatchEvent(new CustomEvent('native-media-files', {{detail: {payload}}}))")
+
+    def _enable_native_drop(self):
+        from webview.dom import DOMEventHandler
+        try:
+            self._window.dom.document.events.drop += DOMEventHandler(self._on_native_drop, prevent_default=True)
+            self._window.evaluate_js("window.__nativeAudioDrop = true")
+        except Exception:
+            logger.exception("Could not initialize native file dropping")
+
+
+class WindowLifecycle:
+    """Keep ordinary close-to-tray separate from an explicit application exit."""
+
+    def __init__(self, window, server):
+        self.window = window
+        self.server = server
+        self.exiting = threading.Event()
+
+    def on_closing(self):
+        if self.exiting.is_set():
+            return True
+        self.window.hide()
+        return False
+
+    def exit_app(self, icon, item=None):
+        # destroy() raises the same closing event as the window's X button.
+        # Permit it before closing, and stop the API so workers get cleaned up.
+        self.exiting.set()
+        if self.server is not None:
+            self.server.should_exit = True
+        icon.stop()
+        self.window.destroy()
+
 
 def start_server():
     """Starts the FastAPI server in a separate thread"""
-    uvicorn.run(fastapi_app, host="127.0.0.1", port=8000, log_level="error")
+    global _server
+    _server = uvicorn.Server(uvicorn.Config(
+        fastapi_app, host="127.0.0.1", port=8000, log_level="error", timeout_graceful_shutdown=5,
+    ))
+    _server.run()
 
 
 def wait_for_server(timeout: float = 15.0) -> bool:
@@ -212,7 +296,7 @@ def poll_show_window(window):
             pass
 
 
-def run_packaged_health_check(check_speakers: bool = False) -> int:
+def run_packaged_health_check(check_speakers: bool = False, check_tracks: bool = False) -> int:
     """Non-GUI checks; optional real inference uses only an already-downloaded model."""
     if check_speakers:
         os.environ["HF_HUB_OFFLINE"] = "1"
@@ -227,6 +311,49 @@ def run_packaged_health_check(check_speakers: bool = False) -> int:
         import faster_whisper  # noqa: F401
         import pyannote.audio  # noqa: F401
         import torch  # noqa: F401
+        if check_tracks:
+            import tempfile
+            from fractions import Fraction
+            import av
+            import numpy as np
+            from backend.audio_tracks import probe_audio, decode_track, write_track_preview
+
+            with tempfile.TemporaryDirectory(prefix="transcriber-track-check-") as directory:
+                fixture = os.path.join(directory, "two-tracks.mkv")
+                with av.open(fixture, "w") as container:
+                    streams = [container.add_stream("pcm_s16le", rate=16000) for _ in range(2)]
+                    for stream in streams:
+                        stream.layout = "mono"
+                    for index, stream in enumerate(streams):
+                        frame = av.AudioFrame.from_ndarray(np.full((1, 16000), 1000 * (index + 1), dtype=np.int16), format="s16", layout="mono")
+                        frame.sample_rate = 16000
+                        frame.time_base = Fraction(1, 16000)
+                        frame.pts = index * 8000
+                        for packet in [*stream.encode(frame), *stream.encode(None)]:
+                            container.mux(packet)
+                if len(probe_audio(fixture)) != 2:
+                    return 1
+                audio = decode_track(fixture, 1)
+                if len(audio) != 24000 or np.any(audio[:8000]) or not np.allclose(audio[8000:], 2000 / 32768):
+                    return 1
+                write_track_preview(fixture, 1, os.path.join(directory, "preview.wav"))
+                from backend.routers import media
+                prepared = asyncio.run(media.prepare_local_media(fixture))
+                entry = media.sources[prepared["media_id"]]
+                if entry["path"] != fixture or os.listdir(entry["temp_dir"]):
+                    return 1
+                media.cleanup_sources()
+                if not os.path.isfile(fixture):
+                    return 1
+                from backend.turns import speaker_turns
+                turns = speaker_turns([
+                    {"start": 1, "end": 2, "text": " First.", "speaker": "A", "track": 0, "aligned": True},
+                    {"start": 2.5, "end": 3, "text": " Again.", "speaker": "A", "track": 0, "aligned": True},
+                    {"start": 5, "end": 6, "text": " Reply.", "speaker": "B", "track": 1, "aligned": True},
+                    {"start": 7, "end": 8, "text": " Answer.", "speaker": "A", "track": 0, "aligned": True},
+                ])
+                if len(turns) != 3 or turns[0]["text"] != "First. Again." or turns[1]["speaker"] != "B":
+                    return 1
         if check_speakers:
             from backend.config import DIARIZATION_MODELS_DIR
             from backend.diarization import MODEL_ID
@@ -241,6 +368,7 @@ def run_packaged_health_check(check_speakers: bool = False) -> int:
             if len(labels) != 2:
                 return 1
     except Exception:
+        logger.exception("Packaged runtime health check failed")
         return 1
     return 0
 
@@ -250,8 +378,8 @@ if __name__ == '__main__':
     # Must be called immediately at the top of __main__.
     multiprocessing.freeze_support()
 
-    if "--health-check" in sys.argv or "--health-check-diarization" in sys.argv:
-        sys.exit(run_packaged_health_check(check_speakers="--health-check-diarization" in sys.argv))
+    if any(flag in sys.argv for flag in ("--health-check", "--health-check-diarization", "--health-check-tracks")):
+        sys.exit(run_packaged_health_check(check_speakers="--health-check-diarization" in sys.argv, check_tracks="--health-check-tracks" in sys.argv))
 
     # --- Single-instance gate ---
     if not _try_acquire_mutex():
@@ -293,13 +421,10 @@ if __name__ == '__main__':
     )
 
     api.set_window(window)
+    window.events.loaded += api._enable_native_drop
 
-    def on_closing():
-        # Prevent window from destroying, just hide it
-        window.hide()
-        return False
-
-    window.events.closing += on_closing
+    lifecycle = WindowLifecycle(window, _server)
+    window.events.closing += lifecycle.on_closing
 
     # Start polling for show-window signals from duplicate launches
     show_poller = threading.Thread(target=poll_show_window, args=(window,), daemon=True)
@@ -309,14 +434,9 @@ if __name__ == '__main__':
         def show_window(icon, item):
             window.show()
 
-        def exit_app(icon, item):
-            icon.stop()
-            window.destroy()
-            sys.exit(0)
-
         menu = pystray.Menu(
             pystray.MenuItem('Show Window', show_window, default=True),
-            pystray.MenuItem('Exit', exit_app)
+            pystray.MenuItem('Exit', lifecycle.exit_app)
         )
 
         icon = pystray.Icon("AITranscriber", icon_image, "AI Transcriber", menu)
@@ -327,4 +447,9 @@ if __name__ == '__main__':
 
     # Use edgechromium backend explicitly to avoid pywebview mshtml recursion bug
     # (AccessibilityObject.Bounds.Empty... maximum recursion depth exceeded)
-    webview.start(private_mode=False, gui='edgechromium', debug=False)
+    try:
+        webview.start(private_mode=False, gui='edgechromium', debug=False)
+    finally:
+        if _server is not None:
+            _server.should_exit = True
+        server_thread.join(timeout=12)

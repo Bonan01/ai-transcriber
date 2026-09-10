@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 # the worker function before backend.routers.transcription is imported.
 
 from backend.config import APP_DATA_DIR
-from backend.routers import system, models, transcription, history
+from backend.routers import system, models, transcription, history, media, library
 
 # Add pip site-packages to PATH to ensure CTranslate2 can find cublas DLLs if installed via pip
 import site
@@ -40,10 +40,12 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Start transcription queue worker
+    media.server_loop = asyncio.get_running_loop()
     transcription.reset_runtime_queue()
     worker_task = asyncio.create_task(transcription.process_queue())
     yield
     # Cleanup on exit
+    media.server_loop = None
     worker_task.cancel()
     with suppress(asyncio.CancelledError):
         await worker_task
@@ -52,7 +54,10 @@ async def lifespan(app: FastAPI):
             p.terminate()
         p.join(timeout=2.0)
     for task in list(transcription.pending_tasks.values()):
-        shutil.rmtree(task.get("temp_dir", ""), ignore_errors=True)
+        transcription.cleanup_task_source(task)
+    transcription.pending_tasks.clear()
+    await media.stop_preparations()
+    media.cleanup_sources()
 
 app = FastAPI(title="AI Transcriber API", lifespan=lifespan)
 
@@ -73,6 +78,8 @@ app.include_router(system.router)
 app.include_router(models.router)
 app.include_router(transcription.router)
 app.include_router(history.router)
+app.include_router(media.router)
+app.include_router(library.router)
 
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):

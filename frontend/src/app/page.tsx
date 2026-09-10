@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useSettings } from "@/hooks/useSettings";
 import { useQueue } from "@/hooks/useQueue";
@@ -10,15 +10,22 @@ import { QueuePanel } from "@/components/QueuePanel";
 import { TranscriptView } from "@/components/TranscriptView";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { Icon } from "@/components/icons";
+import { LibraryPanel } from "@/components/LibraryPanel";
+import { AudioTrackPanel } from "@/components/AudioTrackPanel";
+import type { LocalMedia } from "@/lib/mediaFiles";
+import { api } from "@/lib/api";
 
 declare global {
   interface Window {
+    __nativeAudioDrop?: boolean;
     pywebview?: {
       api: {
         save_file: (content: string, filename: string) => Promise<boolean>;
         minimize_window: () => Promise<boolean>;
         toggle_maximize_window: () => Promise<boolean>;
         close_window: () => Promise<boolean>;
+        select_media_files?: (multiple: boolean) => Promise<LocalMedia[]>;
+        open_audio_folder?: (cacheId?: string) => Promise<boolean>;
       };
     };
   }
@@ -37,9 +44,23 @@ function getClientId(): string {
   }
 }
 
+const subscribeHydration = () => () => {};
+
 export default function Home() {
+  const hydrated = useSyncExternalStore(subscribeHydration, () => true, () => false);
+  // Browser settings/session IDs must not disagree with the static HTML during hydration.
+  return hydrated ? <TranscriberApp /> : <div className="h-screen w-full bg-[var(--bg)]" aria-label="Loading AI Transcriber" />;
+}
+
+function TranscriberApp() {
   const [clientId] = useState(getClientId);
+  const [showLibrary, setShowLibrary] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
+
+  useEffect(() => {
+    api.getVersion().then(value => setAppVersion(value.version)).catch(() => {});
+  }, []);
 
   const settings = useSettings();
   const queue = useQueue(clientId);
@@ -47,7 +68,7 @@ export default function Home() {
   useWebSocket(clientId, queue.applyProgress);
 
   const handleTranscribeAll = () => {
-    if (settings.diarizationEnabled && !settings.hfToken.trim()) {
+    if (settings.diarizationEnabled && !settings.tracksToSpeakers && !settings.hfToken.trim()) {
       setShowSettings(true);
       return;
     }
@@ -62,13 +83,15 @@ export default function Home() {
       vadFilter: settings.vadFilter,
       vadThreshold: settings.vadThreshold,
       diarizationEnabled: settings.diarizationEnabled,
+      tracksToSpeakers: settings.tracksToSpeakers,
+      reviewEnabled: settings.reviewEnabled,
       accuracyMode: settings.accuracyMode,
       speakerCount: settings.speakerCount,
     });
   };
 
   const handleRetranscribe = (localId: string, replacementFile?: File) => {
-    if (settings.diarizationEnabled && !settings.hfToken.trim()) {
+    if (settings.diarizationEnabled && !settings.tracksToSpeakers && !settings.hfToken.trim()) {
       if (replacementFile) queue.replaceSourceFile(localId, replacementFile);
       setShowSettings(true);
       return;
@@ -84,6 +107,8 @@ export default function Home() {
       vadFilter: settings.vadFilter,
       vadThreshold: settings.vadThreshold,
       diarizationEnabled: settings.diarizationEnabled,
+      tracksToSpeakers: settings.tracksToSpeakers,
+      reviewEnabled: settings.reviewEnabled,
       accuracyMode: settings.accuracyMode,
       speakerCount: settings.speakerCount,
     }, replacementFile);
@@ -101,12 +126,13 @@ export default function Home() {
 
       // Enter → Start All (when not in an input field)
       if (e.key === "Enter" && !isInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (!queue.isProcessingAny && queue.hasIdleFiles && !showSettings) {
+        if (!queue.isProcessingAny && queue.hasIdleFiles && !showSettings && !showLibrary) {
           e.preventDefault();
           handleTranscribeAll();
         }
       }
 
+      if (e.key === "Escape" && showLibrary) setShowLibrary(false);
       // Escape → close settings
       if (e.key === "Escape" && showSettings) {
         setShowSettings(false);
@@ -122,7 +148,7 @@ export default function Home() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue.isProcessingAny, queue.hasIdleFiles, showSettings]);
+  }, [queue.isProcessingAny, queue.hasIdleFiles, showSettings, showLibrary, settings]);
 
   // Status info — removed footer; kept for potential future use
 
@@ -147,6 +173,7 @@ export default function Home() {
             <div className="leading-tight">
               <div className="text-[17px] font-semibold tracking-tight flex items-center gap-2">
                 AiTranscriber
+                {appVersion && <span className="text-[11px] font-normal mono" style={{color:'var(--text-mut)'}}>v{appVersion}</span>}
                 {queue.isProcessingAny && (
                   <span className="w-2 h-2 rounded-full live-dot" style={{background:'var(--accent)'}}/>
                 )}
@@ -156,6 +183,7 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-2" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+            <button onClick={() => setShowLibrary(true)} className="h-9 px-3 rounded-lg text-[13px] hover:bg-[var(--bg-3)]" style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}>Library</button>
             <button
               onClick={() => setShowSettings(true)}
               className="gear-btn w-9 h-9 rounded-lg flex items-center justify-center transition hover:bg-[var(--bg-3)]"
@@ -210,18 +238,31 @@ export default function Home() {
             queuePaused={queue.isQueuePaused}
             setQueuePaused={queue.togglePause}
             onStartAll={handleTranscribeAll}
-            isProcessingAny={queue.isProcessingAny}
+              isProcessingAny={queue.isProcessingAny}
+              onAudioDeleted={queue.forgetAudioCopy}
           />
 
-          <main className="min-h-0 flex-1 flex flex-col main-sheen relative z-10 w-full">
+          <main className="min-w-0 min-h-0 flex-1 flex flex-col main-sheen relative z-10 w-full">
+            {queue.selectedFile && <AudioTrackPanel
+              key={`${queue.selectedFile.localId}-${queue.selectedFile.mediaId ?? 'pending'}`}
+              file={queue.selectedFile}
+              enabled={settings.tracksToSpeakers}
+              onChange={selection => queue.setTrackSpeakers(queue.selectedFile!.localId, selection)}
+              onRetry={() => { void queue.prepareFile(queue.selectedFile!.localId, queue.selectedFile!.file); }}
+            />}
+            <div className="flex-1 min-h-0">
             <TranscriptView
-              key={queue.selectedFile?.localId ?? 'no-file'}
+              key={`${queue.selectedFile?.localId ?? 'no-file'}-${queue.selectedFile?.mediaId ?? 'local'}`}
               file={queue.selectedFile}
               onSaveEdits={queue.saveTranscriptEdits}
+              onChooseReview={queue.chooseReview}
+              onAttachSource={queue.attachListeningSource}
             />
+            </div>
           </main>
         </div>
 
+        {showLibrary && <LibraryPanel onClose={() => setShowLibrary(false)} />}
         {/* Settings slide-over */}
         <SettingsPanel
           {...settings}

@@ -18,16 +18,19 @@ from werkzeug.utils import secure_filename
 from backend.config import DIARIZATION_MODELS_DIR, MODELS_DIR, WORKER_TIMEOUT
 from backend.diarization import MODEL_ID, explain_diarization_error
 from backend.routers.models import KNOWN_MODELS
+from backend.routers import media, library
+from backend.review import MAX_SECOND_PASSES, attach_reviews, compare_track
+from backend.audio_tracks import ALLOWED_EXTENSIONS, probe_audio
+from backend.multitrack import transcribe_tracks, validate_track_speakers
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["transcription"])
 
-ALLOWED_EXTENSIONS = {".mp3", ".mp4", ".wav", ".m4a", ".flac", ".ogg"}
 ALLOWED_DEVICES = {"auto", "cpu", "cuda"}
 ALLOWED_COMPUTE_TYPES = {"auto", "float16", "int8", "int8_float16"}
 ALLOWED_ACCURACY_MODES = {"standard", "high"}
-ACTIVE_STATUSES = {"queued", "loading_model", "transcribing", "diarizing"}
+ACTIVE_STATUSES = {"queued", "loading_model", "transcribing", "diarizing", "reviewing"}
 VALID_STATUSES = ACTIVE_STATUSES | {"done", "error"}
 CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 LANGUAGE_PATTERN = re.compile(r"^[a-z]{2,8}$")
@@ -56,6 +59,13 @@ def reset_runtime_queue() -> None:
 
 def is_allowed_file(filename: str) -> bool:
     return os.path.splitext(filename)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def cleanup_task_source(task: dict) -> None:
+    if task.get("media_id"):
+        media.release_source(task["media_id"])
+    else:
+        shutil.rmtree(task.get("temp_dir", ""), ignore_errors=True)
 
 
 def decoding_options(accuracy_mode: str, temperature: float) -> dict:
@@ -188,6 +198,9 @@ def _update_snapshot(client_id: str, message: dict) -> None:
 
     if message.get("filename"):
         snapshot["filename"] = message["filename"]
+    for key in ("progress", "media_id", "audio_tracks", "track_speakers"):
+        if key in message:
+            snapshot[key] = message[key]
     status = message.get("status")
     if status in VALID_STATUSES:
         snapshot["status"] = status
@@ -204,8 +217,14 @@ def _update_snapshot(client_id: str, message: dict) -> None:
             "end": message.get("end", 0.0),
             "text": message["segment"],
         }
+        for key in ("speaker", "track"):
+            if key in message:
+                segment[key] = message[key]
         snapshot["segments"].append(segment)
+        snapshot["segments"].sort(key=lambda item: (item["start"], item.get("track", 0)))
         snapshot["text"] += message["segment"]
+        if "track" in message:
+            snapshot["text"] = "\n\n".join(f"[{item.get('speaker', '')}]: {item['text'].strip()}" for item in snapshot["segments"])
 
     result = message.get("result")
     if isinstance(result, dict):
@@ -214,6 +233,9 @@ def _update_snapshot(client_id: str, message: dict) -> None:
         snapshot["duration"] = result.get("duration", snapshot["duration"])
         snapshot["detected_language"] = result.get("language", snapshot["detected_language"])
         snapshot["warning"] = result.get("warning")
+        for key in ("audio_tracks", "track_speakers", "reviews", "review_enabled"):
+            if key in result:
+                snapshot[key] = result[key]
 
     snapshot["updated_at"] = time.monotonic()
     _prune_snapshots()
@@ -228,12 +250,20 @@ def _snapshot_message(snapshot: dict) -> dict:
         "message": snapshot.get("message"),
         "duration": snapshot.get("duration", 0.0),
         "detected_language": snapshot.get("detected_language"),
+        "media_id": snapshot.get("media_id"),
+        "audio_tracks": snapshot.get("audio_tracks"),
+        "track_speakers": snapshot.get("track_speakers"),
+        "progress": snapshot.get("progress"),
         "result": {
             "text": snapshot.get("text", ""),
             "segments": snapshot.get("segments", []),
             "language": snapshot.get("detected_language") or "",
             "duration": snapshot.get("duration", 0.0),
             "warning": snapshot.get("warning"),
+            "audio_tracks": snapshot.get("audio_tracks", []),
+            "track_speakers": snapshot.get("track_speakers", []),
+            "reviews": snapshot.get("reviews", []),
+            "review_enabled": snapshot.get("review_enabled", False),
         },
     }
 
@@ -302,16 +332,24 @@ async def upload_audio(
     vad_filter: bool = Form(True),
     vad_threshold: float = Form(0.5),
     accuracy_mode: str = Form("standard"),
+    review_enabled: bool = Form(True),
     speaker_count: int = Form(0),
-    file: UploadFile = File(...),
+    tracks_to_speakers: bool = Form(False),
+    track_speakers: str = Form("[]"),
+    media_id: str = Form(""),
+    file: Optional[UploadFile] = File(None),
 ):
     if not CLIENT_ID_PATTERN.fullmatch(client_id):
         raise HTTPException(status_code=400, detail="Invalid client_id")
     if not check_rate_limit(client_id):
         raise HTTPException(status_code=429, detail="Too many uploads. Please wait before uploading more files.")
-    if not file.filename:
+    source = media.get_source(media_id) if media_id else None
+    filename = source["filename"] if source else file.filename if file else None
+    if source and file:
+        raise HTTPException(status_code=400, detail="Send a prepared source or a file, not both.")
+    if not filename:
         raise HTTPException(status_code=400, detail="No filename provided")
-    if not is_allowed_file(file.filename):
+    if not is_allowed_file(filename):
         raise HTTPException(status_code=400, detail="File type not allowed")
     if model_size not in KNOWN_MODELS:
         raise HTTPException(status_code=400, detail="Invalid model_size provided")
@@ -328,7 +366,7 @@ async def upload_audio(
     if language and language != "auto" and not LANGUAGE_PATTERN.fullmatch(language):
         raise HTTPException(status_code=400, detail="Invalid language code")
     hf_token = hf_token.strip()
-    if diarization_enabled and not hf_token:
+    if diarization_enabled and not tracks_to_speakers and not hf_token:
         raise HTTPException(
             status_code=400,
             detail="A Hugging Face token is required when speaker recognition is enabled.",
@@ -337,27 +375,40 @@ async def upload_audio(
     temperature = max(0.0, min(1.0, temperature))
     vad_threshold = max(0.0, min(1.0, vad_threshold))
     file_id = str(uuid.uuid4())
-    secure_name = secure_filename(file.filename)
+    secure_name = secure_filename(filename)
     if not secure_name:
-        extension = os.path.splitext(file.filename)[1].lower()
+        extension = os.path.splitext(filename)[1].lower()
         secure_name = f"audio_{file_id[:8]}{extension}"
 
-    temp_dir = tempfile.mkdtemp(prefix="transcriber_")
-    temp_file_path = os.path.join(temp_dir, secure_name)
+    if source:
+        source = media.acquire_source(media_id)
+    temp_dir = source["temp_dir"] if source else tempfile.mkdtemp(prefix="transcriber_")
+    temp_file_path = source["path"] if source else os.path.join(temp_dir, secure_name)
+    source_cleanup = {"media_id": media_id, "temp_dir": temp_dir}
 
     try:
-        total_size = 0
-        with open(temp_file_path, "wb") as buffer:
-            while True:
-                chunk = await file.read(UPLOAD_CHUNK_SIZE)
-                if not chunk:
-                    break
-                total_size += len(chunk)
-                if total_size > MAX_FILE_SIZE:
-                    raise HTTPException(status_code=413, detail="File too large (max 500MB)")
-                buffer.write(chunk)
-        if total_size == 0:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        if not source:
+            total_size = 0
+            with open(temp_file_path, "wb") as buffer:
+                while chunk := await file.read(UPLOAD_CHUNK_SIZE):
+                    total_size += len(chunk)
+                    if total_size > MAX_FILE_SIZE:
+                        raise HTTPException(status_code=413, detail="File too large (max 500MB)")
+                    buffer.write(chunk)
+            if total_size == 0:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+        tracks = source["tracks"] if source else []
+        selections, notice = [], None
+        if tracks_to_speakers:
+            try:
+                tracks = tracks or await asyncio.to_thread(probe_audio, temp_file_path)
+                if len(tracks) == 1:
+                    notice = "Only one audio track found. Transcribed normally without assigning speakers by track."
+                else:
+                    selections = validate_track_speakers(track_speakers, tracks)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
 
         task_data = {
             "client_id": client_id,
@@ -369,13 +420,19 @@ async def upload_audio(
             "device": device,
             "compute_type": compute_type,
             "hf_token": hf_token,
-            "diarization_enabled": diarization_enabled,
+            "diarization_enabled": diarization_enabled and not tracks_to_speakers,
+            "media_id": media_id,
+            "audio_tracks": tracks,
+            "track_speakers": selections,
+            "notice": notice,
             "cpu_threads": num_workers,
             "language": language,
             "temperature": temperature,
             "vad_filter": vad_filter,
             "vad_threshold": vad_threshold,
             "accuracy_mode": accuracy_mode,
+            "review_enabled": review_enabled,
+            "hotwords": library.recognition_hints(),
             "speaker_count": speaker_count,
         }
 
@@ -385,6 +442,9 @@ async def upload_audio(
             {
                 "file_id": file_id,
                 "filename": secure_name,
+                "media_id": media_id,
+                "audio_tracks": tracks,
+                "track_speakers": selections,
                 "status": "queued",
                 "message": "File added to queue",
             },
@@ -392,21 +452,22 @@ async def upload_audio(
         await transcription_queue.put(file_id)
         return {"file_id": file_id, "status": "queued", "message": "File added to queue"}
     except HTTPException:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        cleanup_task_source(source_cleanup)
         raise
     except Exception as exc:
         logger.exception("Upload failed: %s", exc)
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        cleanup_task_source(source_cleanup)
         raise HTTPException(status_code=500, detail="Failed to process upload") from exc
     finally:
-        await file.close()
+        if file:
+            await file.close()
 
 
 @router.post("/cancel/{file_id}")
 async def cancel_task(file_id: str):
     if file_id in pending_tasks:
         task = pending_tasks.pop(file_id)
-        shutil.rmtree(task["temp_dir"], ignore_errors=True)
+        cleanup_task_source(task)
         await send_progress(
             task["client_id"],
             {"event": "status", "file_id": file_id, "status": "error", "message": "Cancelled by user"},
@@ -505,11 +566,22 @@ def transcribe_worker(task_data, progress_queue, result_queue):
 
         vad_parameters = {"threshold": vad_threshold} if vad_filter else {}
         decode_kwargs = decoding_options(accuracy_mode, temperature)
+        if task_data.get("hotwords"):
+            decode_kwargs["hotwords"] = task_data["hotwords"]
+        if task_data.get("track_speakers"):
+            result = transcribe_tracks(model, task_data, progress_queue, decode_kwargs)
+            result_queue.put({"success": True, "result": result})
+            return
+        review_enabled = task_data.get("review_enabled", False)
+        review_audio = None
+        if review_enabled:
+            from faster_whisper.audio import decode_audio
+            review_audio = decode_audio(temp_file_path, sampling_rate=16000)
         segments, info = model.transcribe(
-            temp_file_path,
+            review_audio if review_audio is not None else temp_file_path,
             language=language if language != "auto" else None,
             vad_filter=vad_filter,
-            word_timestamps=diarization_enabled,
+            word_timestamps=diarization_enabled or review_enabled,
             **decode_kwargs,
             **({"vad_parameters": vad_parameters} if vad_parameters else {}),
         )
@@ -526,7 +598,10 @@ def transcribe_worker(task_data, progress_queue, result_queue):
 
         full_text: list[str] = []
         full_segments: list[dict] = []
+        raw_segments = []
         for segment in segments:
+            if review_enabled:
+                raw_segments.append(segment)
             full_text.append(segment.text)
             record = {"start": segment.start, "end": segment.end, "text": segment.text}
             if diarization_enabled and segment.words:
@@ -547,7 +622,20 @@ def transcribe_worker(task_data, progress_queue, result_queue):
             "segments": full_segments,
             "language": info.language,
             "duration": duration,
+            "audio_tracks": task_data.get("audio_tracks", []),
+            "track_speakers": [],
         }
+        if task_data.get("notice"):
+            result["warning"] = task_data["notice"]
+
+        reviews = []
+        if review_enabled:
+            try:
+                reviews = compare_track(model, review_audio, raw_segments, full_segments,
+                                        task_data, 0, "", info.language, progress_queue, [MAX_SECOND_PASSES])
+            except Exception as exc:
+                result["warning"] = " ".join(filter(None, [result.get("warning"), f"Review could not finish: {exc}"]))
+            del review_audio
 
         if diarization_enabled:
             # Whisper has finished; release its memory before loading the second model.
@@ -607,6 +695,8 @@ def transcribe_worker(task_data, progress_queue, result_queue):
             for segment in result["segments"]:
                 segment.pop("words", None)
 
+        result["reviews"] = attach_reviews(result["segments"], reviews) if review_enabled else []
+        result["review_enabled"] = review_enabled
         result_queue.put({"success": True, "result": result})
     except Exception as exc:
         result_queue.put({"success": False, "error": str(exc)})
@@ -622,6 +712,7 @@ async def _forward_worker_message(file_id: str, client_id: str, message: dict) -
                 "file_id": file_id,
                 "status": message["status"],
                 "message": message["message"],
+                **({"progress": message["progress"]} if "progress" in message else {}),
             },
         )
     elif message_type == "info":
@@ -632,6 +723,7 @@ async def _forward_worker_message(file_id: str, client_id: str, message: dict) -
                 "file_id": file_id,
                 "message": message["message"],
                 "duration": message.get("duration", 0),
+                **{key: message[key] for key in ("speaker", "track", "progress") if key in message},
                 "detected_language": message.get("detected_language"),
             },
         )
@@ -645,6 +737,7 @@ async def _forward_worker_message(file_id: str, client_id: str, message: dict) -
                 "start": message["start"],
                 "end": message["end"],
                 "duration": message.get("duration", 0),
+                **{key: message[key] for key in ("speaker", "track", "progress") if key in message},
             },
         )
 
@@ -665,6 +758,9 @@ async def process_queue():
             continue
 
         file_id = await transcription_queue.get()
+        # Pause may be requested while an empty queue is awaiting its next file.
+        while queue_state["is_paused"]:
+            await asyncio.sleep(0.25)
         if file_id not in pending_tasks:
             transcription_queue.task_done()
             continue
@@ -788,5 +884,5 @@ async def process_queue():
                     mp_queue.cancel_join_thread()
                 except Exception:
                     pass
-            shutil.rmtree(temp_dir, ignore_errors=True)
+            cleanup_task_source(task)
             transcription_queue.task_done()

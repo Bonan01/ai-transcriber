@@ -4,10 +4,17 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Icon } from "./icons";
 import { QueuedFile, isActiveStatus, Segment } from "@/lib/types";
 import { formatTime } from "@/lib/formatTime";
+import { api } from "@/lib/api";
+import { preparationLabel } from "@/lib/audioPreparation";
+import { ReviewPanel } from "./ReviewPanel";
+import type { ReviewChoice } from "@/lib/review";
+import { useMediaPicker } from "@/hooks/useMediaPicker";
 
 interface Props {
   file: QueuedFile | undefined;
   onSaveEdits: (localId: string, resultText: string, segments: Segment[]) => void;
+  onChooseReview: (localId: string, reviewId: string, choice: ReviewChoice, edited?: Segment[]) => void;
+  onAttachSource: (localId: string, source: File) => Promise<void>;
 }
 
 const playbackCache = new Map<string, number>();
@@ -18,13 +25,29 @@ function segmentsToText(segments: Segment[]): string {
     .join("\n\n");
 }
 
-export function TranscriptView({ file, onSaveEdits }: Props) {
+export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSource }: Props) {
+  const sourceInput = useRef<HTMLInputElement>(null);
+  const [sourceError, setSourceError] = useState("");
+  const [attaching, setAttaching] = useState(false);
+  const sourcePicker = useMediaPicker(files => {
+    if (!file || !files[0]) return;
+    setAttaching(true); setSourceError("");
+    onAttachSource(file.localId, files[0]).catch(err => setSourceError(err instanceof Error ? err.message : 'Could not attach recording.')).finally(() => setAttaching(false));
+  }, false);
+  const stopAt = useRef<number | null>(null);
+  const [reviewPlayback, setReviewPlayback] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
-  const [audioUrl] = useState<string | null>(() =>
+  const [localAudioUrl] = useState<string | null>(() =>
     file?.file && file.file.size > 0 ? URL.createObjectURL(file.file) : null
   );
+  const [playbackTrack, setPlaybackTrack] = useState(file?.segments.find(segment => segment.track !== undefined)?.track ?? 0);
+  const useTrackAudio = !!file?.mediaId && (!!file.cacheId || (file.audioTracks?.length ?? 0) > 1 || file.file.size === 0 || file.file.name.toLowerCase().endsWith('.mkv'));
+  const audioUrl = useTrackAudio ? api.trackAudioUrl(file!.mediaId!, playbackTrack) : localAudioUrl;
+  const pendingSeek = useRef<{ time: number; play: boolean } | null>(null);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioError, setAudioError] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [audioTime, setAudioTime] = useState(() => file ? playbackCache.get(file.localId) ?? 0 : 0);
   const [audioDuration, setAudioDuration] = useState(0);
@@ -76,8 +99,8 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
   }, [showSearch]);
 
   useEffect(() => {
-    return () => { if (audioUrl) URL.revokeObjectURL(audioUrl); };
-  }, [audioUrl]);
+    return () => { if (localAudioUrl) URL.revokeObjectURL(localAudioUrl); };
+  }, [localAudioUrl]);
 
   const closeSearch = useCallback(() => {
     setShowSearch(false);
@@ -102,12 +125,20 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [file, showSearch, toggleSearch, closeSearch]);
 
-  const seekTo = useCallback((time: number) => {
+  const seekTo = useCallback((time: number, track?: number) => {
+    stopAt.current = null;
+    setReviewPlayback(false);
+    if (useTrackAudio && track !== undefined && track !== playbackTrack) {
+      pendingSeek.current = { time, play: true };
+      setAudioPlaying(false);
+      setPlaybackTrack(track);
+      return;
+    }
     if (audioRef.current) {
       audioRef.current.currentTime = time;
       audioRef.current.play().then(() => setAudioPlaying(true)).catch(() => setAudioPlaying(false));
     }
-  }, []);
+  }, [useTrackAudio, playbackTrack]);
 
   const togglePlay = useCallback(() => {
     if (!audioRef.current) return;
@@ -181,10 +212,14 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
         duration: file.duration,
         segments: segs,
         text: file.resultText,
+        audio_tracks: file.audioTracks,
+        track_speakers: file.trackSpeakers,
+        reviews: file.reviews,
+        review_enabled: file.reviewEnabled,
       }, null, 2);
     } else {
       content = segs.length > 0
-        ? segs.map(b => (b.speaker ? `[${b.speaker}] ` : '') + b.text.trim()).join('\n\n')
+        ? segs.map(b => `[${formatTime(b.start, true).split(',')[0]}] ` + (b.speaker ? `[${b.speaker}] ` : '') + b.text.trim()).join('\n\n')
         : file.resultText;
     }
 
@@ -240,15 +275,25 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
         <audio
           ref={audioRef}
           src={audioUrl}
+          preload="metadata"
+          onLoadStart={() => { setAudioLoading(true); setAudioError(false); }}
+          onCanPlay={() => setAudioLoading(false)}
+          onError={() => { setAudioError(true); setAudioLoading(false); setAudioPlaying(false); }}
           onLoadedMetadata={() => {
             if (audioRef.current && file) {
-              const cachedTime = playbackCache.get(file.localId) ?? 0;
+              const request = pendingSeek.current;
+              const cachedTime = Math.min(request?.time ?? playbackCache.get(file.localId) ?? 0, audioRef.current.duration || Infinity);
               audioRef.current.currentTime = cachedTime;
               setAudioTime(cachedTime);
+              pendingSeek.current = null;
+              if (request?.play) audioRef.current.play().then(() => setAudioPlaying(true)).catch(() => setAudioPlaying(false));
             }
           }}
           onTimeUpdate={() => {
             const t = audioRef.current?.currentTime ?? 0;
+            if (stopAt.current !== null && t >= stopAt.current) {
+              audioRef.current?.pause(); setAudioPlaying(false); stopAt.current = null;
+            }
             setAudioTime(t);
             if (file) playbackCache.set(file.localId, t);
           }}
@@ -262,13 +307,13 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
       )}
 
       {/* Header */}
-      <div className="px-8 pt-7 pb-4 flex items-start justify-between gap-6 border-b relative shrink-0" style={{borderColor:'var(--line)'}}>
+      <div className="px-8 pt-7 pb-4 flex items-start justify-between gap-6 border-b relative z-20 shrink-0" style={{borderColor:'var(--line)'}}>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 mb-1 text-[12px] mono uppercase tracking-wider" style={{color:'var(--text-mut)'}}>
             <Icon name="file-doc" size={12}/>
             <span>Transcription</span>
             <span className="opacity-40">/</span>
-            <span style={{color:'var(--text-dim)'}}>{isActive ? file.message : editMode ? 'editing' : 'ready'}</span>
+            <span style={{color:'var(--text-dim)'}}>{file.inspecting ? 'preparing audio' : isActive ? file.message : editMode ? 'editing' : 'ready'}</span>
           </div>
           <h1 className="text-[22px] font-semibold tracking-tight truncate" title={file.file.name}>{file.file.name}</h1>
           <div className="flex items-center gap-2 mt-2 text-[12.5px] mono flex-wrap" style={{color:'var(--text-dim)'}}>
@@ -455,11 +500,19 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
       {/* Audio player */}
       {showPlayer && audioUrl && (
         <div className="px-8 py-2 border-b shrink-0 flex items-center gap-3" style={{borderColor:'var(--line)', background:'var(--bg-1)'}}>
-          <button onClick={togglePlay}
+          <button onClick={togglePlay} aria-label={audioPlaying ? 'Pause audio' : 'Play audio'}
             className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)] transition"
             style={{color:'var(--accent)', border:'1px solid color-mix(in oklch, var(--accent) 30%, transparent)'}}>
             <Icon name={audioPlaying ? 'pause' : 'play'} size={12}/>
           </button>
+          {useTrackAudio && <select aria-label="Playback audio track" value={playbackTrack}
+            onChange={event => {
+              pendingSeek.current = { time: audioTime, play: audioPlaying };
+              setAudioPlaying(false);
+              setPlaybackTrack(Number(event.target.value));
+            }} className="max-w-[160px] text-[12px] rounded px-1 py-1" style={{background:'var(--bg-2)', color:'var(--text)', border:'1px solid var(--line)'}}>
+            {file.audioTracks?.map(track => <option key={track.index} value={track.index}>Track {track.index + 1}{file.trackSpeakers?.find(item => item.index === track.index)?.speaker ? ` · ${file.trackSpeakers.find(item => item.index === track.index)!.speaker}` : ''}</option>)}
+          </select>}
           <span className="text-[12px] mono shrink-0" style={{color:'var(--text-mut)'}}>{formatTime(audioTime)}</span>
           <div className="flex-1 relative h-1 rounded-full cursor-pointer" style={{background:'var(--bg-3)'}}
             onClick={e => {
@@ -478,10 +531,25 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
         </div>
       )}
 
+      {audioLoading && useTrackAudio && <div role="status" className="px-8 py-1 text-[12px]" style={{color:'var(--text-mut)'}}>Preparing track audio...</div>}
+      {audioError && <div role="alert" className="px-8 py-1 text-[12px]" style={{color:'var(--danger)'}}>Audio playback unavailable. Choose the original source again if this recording was restored from history.</div>}
+
+      {file.status === 'done' && (!audioUrl || audioError) && <div className="px-8 py-2 border-b border-[var(--line)] text-sm shrink-0">
+        <button disabled={attaching || sourcePicker.opening} className="rounded-lg border border-[var(--line)] px-3 py-1.5 hover:bg-[var(--bg-3)]" onClick={() => sourcePicker.open(() => sourceInput.current?.click())}>{attaching ? 'Attaching recording…' : 'Attach recording to listen'}</button>
+        <span className="ml-3 text-xs" style={{color:'var(--text-mut)'}}>Choose the original file; transcription stays unchanged.</span>
+        <input ref={sourceInput} type="file" hidden onChange={e => {
+          const source = e.target.files?.[0]; e.target.value = '';
+          if (!source) return;
+          setAttaching(true); setSourceError('');
+          onAttachSource(file.localId, source).catch(err => setSourceError(String(err.message))).finally(() => setAttaching(false));
+        }}/>
+        {(sourceError || sourcePicker.error) && <p role="alert" style={{color:'var(--danger)'}}>{sourceError || sourcePicker.error}</p>}
+      </div>}
+
       {(file.warning || file.status === 'error') && (
         <div role="alert" className="mx-8 mt-4 rounded-lg border px-4 py-3 text-[13px] leading-relaxed shrink-0"
           style={{borderColor:'color-mix(in oklch, var(--danger) 35%, var(--line))', background:'color-mix(in oklch, var(--danger) 8%, var(--bg-2))', color:'var(--text)'}}>
-          {file.warning && <div className="font-semibold mb-1">Transcript saved without speaker labels</div>}
+          {file.warning && <div className="font-semibold mb-1">Transcription notice</div>}
           {file.warning || file.message}
         </div>
       )}
@@ -489,6 +557,8 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
       {/* Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 custom-scrollbar">
         <div className="max-w-[820px] mx-auto flex flex-col gap-3">
+          {file.status === 'done' && !editMode && file.reviewEnabled && <ReviewPanel file={file} canListen={!!audioUrl && !audioError} onChoose={onChooseReview} onListen={(start, end, track) => { seekTo(start, track); stopAt.current = end; setReviewPlayback(true); }} />}
+          {file.status === 'done' && !file.reviewEnabled && <p className="text-xs" style={{color:'var(--text-mut)'}}>This result has no second-pass review. Enable Review uncertain sections in Settings and transcribe again to generate comparisons.</p>}
           {visibleSegments.length > 0 ? (
             <>
               {visibleSegments.map((b, i) => {
@@ -503,8 +573,8 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
                       onSeek={seekTo}
                       editMode={editMode && !isActive}
                       searchQuery={searchLower}
-                      isActiveSegment={audioTime >= b.start && audioTime < b.end}
-                      isPlaying={audioPlaying}
+                      isActiveSegment={audioTime >= b.start && audioTime < b.end && (b.track === undefined || b.track === playbackTrack)}
+                      isPlaying={audioPlaying && !reviewPlayback}
                     />
                   </div>
                 );
@@ -520,7 +590,7 @@ export function TranscriptView({ file, onSaveEdits }: Props) {
               placeholder={
                 isActive
                   ? "Transcription will appear here..."
-                  : file.status === "idle" ? "Press Start to begin transcription..." : "No segments found."
+                  : file.inspecting ? `${preparationLabel(file.preparation)}…` : file.status === "idle" ? "Press Start to begin transcription..." : "No segments found."
               }
               className="flex-1 w-full min-h-[400px] bg-transparent resize-none outline-none text-base leading-relaxed"
               style={{color:'var(--text)'}}
@@ -558,7 +628,7 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, editMode, sear
   block: Segment;
   onChange: (t: string) => void;
   onRenameSpeaker: (oldName: string, newName: string) => void;
-  onSeek: (time: number) => void;
+  onSeek: (time: number, track?: number) => void;
   editMode: boolean;
   searchQuery: string;
   isActiveSegment: boolean;
@@ -630,7 +700,7 @@ function SpeakerBlock({ block, onChange, onRenameSpeaker, onSeek, editMode, sear
 
           {/* Timestamp — click to seek */}
           <button
-            onClick={() => onSeek(block.start)}
+            onClick={() => onSeek(block.start, block.track)}
             className="text-[12px] mono flex items-center gap-1 hover:text-[var(--accent)] transition"
             style={{color:'var(--text-mut)'}}
             title="Click to play from here"

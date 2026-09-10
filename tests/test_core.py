@@ -169,6 +169,16 @@ class ProgressStateTests(unittest.TestCase):
         self.assertEqual(message["result"]["text"], "Saved speech")
         self.assertEqual(message["result"]["warning"], "Model access is not approved.")
 
+    def test_review_status_and_proposals_survive_reconnect(self):
+        transcription._update_snapshot("client-1", {"file_id": "file-1", "status": "reviewing"})
+        self.assertEqual(transcription._snapshot_message(transcription.task_snapshots["file-1"])["status"], "reviewing")
+        reviews = [{"id": "review-1", "status": "pending", "original": [{"id": "segment-1", "text": "Original"}], "alternative": []}]
+        transcription._update_snapshot("client-1", {"file_id": "file-1", "status": "done",
+            "result": {"text": "Original", "segments": [], "reviews": reviews, "review_enabled": True}})
+        message = transcription._snapshot_message(transcription.task_snapshots["file-1"])
+        self.assertEqual(message["result"]["reviews"], reviews)
+        self.assertTrue(message["result"]["review_enabled"])
+
 
 class DiarizationErrorTests(unittest.TestCase):
     def test_worker_keeps_transcript_when_diarization_fails(self):

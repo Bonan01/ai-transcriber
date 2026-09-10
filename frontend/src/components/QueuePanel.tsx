@@ -1,9 +1,13 @@
 "use client";
 
-import React, { useRef, useState, useCallback } from "react";
+import React, { useRef, useState, useCallback, useEffect } from "react";
 import { Icon } from "./icons";
 import { QueuedFile, isActiveStatus } from "@/lib/types";
 import { formatTime } from "@/lib/formatTime";
+import { mediaFileSize, filesFromSelections, LocalMedia } from "@/lib/mediaFiles";
+import { preparationLabel, formatBytes } from "@/lib/audioPreparation";
+import { AudioCopiesPanel } from "./AudioCopiesPanel";
+import { useMediaPicker } from "@/hooks/useMediaPicker";
 
 interface FileCardProps {
   file: QueuedFile;
@@ -15,22 +19,29 @@ interface FileCardProps {
 
 function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCardProps) {
   const replacementInputRef = useRef<HTMLInputElement>(null);
+  const picker = useMediaPicker(files => onRetranscribe(files[0]), false);
   const statusMap = {
     queued:        { label: 'Queued',        color: 'var(--text-mut)' },
     transcribing:  { label: 'Transcribing',  color: 'var(--accent)'   },
     loading_model: { label: 'Loading model', color: 'var(--accent)'   },
     diarizing:     { label: 'Diarizing',     color: 'var(--accent)'   },
+    reviewing:     { label: 'Reviewing',     color: 'var(--accent)'   },
     done:          { label: 'Done',          color: '#10b981'         },
     error:         { label: 'Error',         color: 'var(--danger)'   },
     idle:          { label: 'Waiting',       color: 'var(--text-mut)' },
   };
-  const s = file.warning && file.status === 'done'
+  const s = file.inspecting ? { label: preparationLabel(file.preparation), color: 'var(--accent)' }
+    : file.inspectionError && file.status !== 'done' ? { label: 'Preparation failed', color: 'var(--danger)' }
+    : file.status === 'idle' && file.mediaId ? { label: 'Ready to transcribe', color: 'var(--text-mut)' }
+    : file.warning && file.status === 'done'
     ? { label: 'Done · warning', color: '#f59e0b' }
     : statusMap[file.status] || statusMap.queued;
-  const isWorking = isActiveStatus(file.status);
+  const isWorking = isActiveStatus(file.status) || !!file.inspecting;
 
   // Compute real progress % from segment timestamps vs duration
   const progressPct: number | null = (() => {
+    if (file.inspecting) return file.preparation?.progress == null ? null : Math.min(99, Math.floor(file.preparation.progress));
+    if (isWorking && file.progress !== undefined) return Math.min(99, Math.round(file.progress));
     if (!isWorking || !file.duration || file.duration <= 0) return null;
     if (file.segments.length === 0) return null;
     const lastEnd = file.segments[file.segments.length - 1].end;
@@ -38,7 +49,8 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
   })();
 
   // Format file size
-  const sizeMB = (file.file.size / (1024 * 1024)).toFixed(1) + " MB";
+  const size = file.audioSize ?? file.sourceSize ?? mediaFileSize(file.file);
+  const sizeLabel = formatBytes(size);
   // Show duration if available
   const durationStr = file.duration ? formatTime(file.duration) : null;
 
@@ -65,9 +77,10 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-[13.5px] font-medium truncate" title={file.file.name}>{file.file.name}</div>
-          <div className="flex items-center gap-2 mt-0.5 text-[11.5px] mono" style={{color:'var(--text-mut)'}}>
-            {file.file.size > 0 && <span>{sizeMB}</span>}
+          <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-0.5 text-[11.5px] mono" style={{color:'var(--text-mut)'}}>
+            {size > 0 && <span>{file.audioSize != null ? `Audio: ${formatBytes(file.audioSize)}` : sizeLabel}</span>}
             {durationStr && <><span className="opacity-50">·</span><span>{durationStr}</span></>}
+            {!!file.audioTracks?.length && <span>{file.audioTracks.length} track{file.audioTracks.length === 1 ? '' : 's'}</span>}
             <span className="opacity-50">·</span>
             <span style={{color: s.color, display:'inline-flex', alignItems:'center', gap:4}}>
               {isWorking && <span className="w-1 h-1 rounded-full live-dot" style={{background:'var(--accent)'}}/>}
@@ -77,26 +90,26 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
           </div>
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
-          {file.status === 'done' && (
+          {(file.status === 'done' || !!file.inspectionError) && !file.inspecting && (
             <>
               <button
                 type="button"
-                aria-label={file.file.size > 0 ? 'Transcribe again' : 'Choose source file and transcribe again'}
+                aria-label={file.file.size > 0 || file.mediaId ? 'Transcribe again' : 'Choose source file and transcribe again'}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (file.file.size > 0) onRetranscribe();
-                  else replacementInputRef.current?.click();
+                  if (!file.inspectionError && (file.file.size > 0 || file.mediaId)) onRetranscribe();
+                  else void picker.open(() => replacementInputRef.current?.click());
                 }}
                 className="card-action-btn w-6 h-6 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]"
                 style={{color:'var(--accent)'}}
-                data-tip={file.file.size > 0 ? 'Transcribe again' : 'Choose source and transcribe again'}
+                data-tip={file.file.size > 0 || file.mediaId ? 'Transcribe again' : 'Choose source and transcribe again'}
               >
                 <Icon name="refresh" size={12}/>
               </button>
               <input
                 ref={replacementInputRef}
                 type="file"
-                accept=".mp3,.wav,.m4a,.flac,.ogg,.mp4,audio/*,video/mp4"
+                accept=".mp3,.wav,.m4a,.flac,.ogg,.mp4,.mkv,.mka,.mov,audio/*,video/mp4,video/x-matroska"
                 className="hidden"
                 onClick={(event) => event.stopPropagation()}
                 onChange={(event) => {
@@ -109,7 +122,7 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
           )}
           <button
             type="button"
-            aria-label={isWorking ? 'Cancel transcription' : 'Remove file'}
+            aria-label={file.inspecting ? 'Cancel preparation' : isWorking ? 'Cancel transcription' : 'Remove file'}
             onClick={(e) => { e.stopPropagation(); onRemove(); }}
             className="card-action-btn w-6 h-6 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]"
             style={{color:'var(--text-dim)'}}
@@ -119,6 +132,10 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
           </button>
         </div>
       </div>
+      {file.audioPath && file.audioSize != null && <div className="mt-1 ml-10 text-[11px]" style={{ color: 'var(--text-mut)' }}>
+        {file.sourceSize != null && file.sourceSize !== file.audioSize && <span>Original: {formatBytes(file.sourceSize)} · </span>}
+        {typeof window !== "undefined" && window.pywebview?.api.open_audio_folder && <button className="underline" onClick={e => { e.stopPropagation(); void window.pywebview?.api.open_audio_folder?.(file.cacheId); }}>Open audio folder</button>}
+      </div>}
       {isWorking && (
         <div className="mt-2 h-[3px] rounded-full overflow-hidden" style={{background:'var(--bg-3)'}}>
           {progressPct !== null ? (
@@ -135,11 +152,14 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
           )}
         </div>
       )}
-      {file.status === 'error' && (
+      {(file.status === 'error' || !!file.inspectionError) && (
         <div className="mt-2 text-[11.5px] mono px-2 py-1 rounded" style={{background:'color-mix(in oklch, var(--danger) 10%, transparent)', color:'var(--danger)'}}>
-          ⚠ {file.message || 'Error occurred'}
+          ⚠ {file.inspectionError || file.message || 'Error occurred'}
         </div>
       )}
+      {picker.opening && <div className="mt-2 text-xs" role="status">Opening source and reading tracks...</div>}
+      {picker.error && <div className="mt-2 text-xs" role="alert" style={{color:'var(--danger)'}}>{picker.error}</div>}
+      {isWorking && (file.trackSpeakers?.length ?? 0) > 0 && <div className="mt-2 text-[11px] truncate" style={{color:'var(--text-mut)'}}>{file.message}</div>}
     </li>
   );
 }
@@ -156,6 +176,7 @@ interface QueuePanelProps {
   setQueuePaused: () => void;
   onStartAll: () => void;
   isProcessingAny: boolean;
+  onAudioDeleted: (id: string) => void;
 }
 
 export function QueuePanel({
@@ -170,13 +191,22 @@ export function QueuePanel({
   setQueuePaused,
   onStartAll,
   isProcessingAny
+  , onAudioDeleted
 }: QueuePanelProps) {
+  const [showCopies, setShowCopies] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const picker = useMediaPicker(onAdd, true);
+  useEffect(() => {
+    const handleNativeDrop = (event: Event) => { setDragOver(false); onAdd(filesFromSelections((event as CustomEvent<LocalMedia[]>).detail)); };
+    window.addEventListener('native-media-files', handleNativeDrop);
+    return () => window.removeEventListener('native-media-files', handleNativeDrop);
+  }, [onAdd]);
 
   const onDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
+    if (window.__nativeAudioDrop) return;
     if (e.dataTransfer.files?.length) {
       onAdd(Array.from(e.dataTransfer.files));
     }
@@ -192,13 +222,13 @@ export function QueuePanel({
       {/* Dropzone */}
       <div className="p-4 pb-3">
         <div
-          onClick={() => fileInputRef.current?.click()}
+          onClick={() => { void picker.open(() => fileInputRef.current?.click()); }}
           onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
           onDrop={onDrop}
-          className="drop-ring rounded-xl cursor-pointer transition group"
+          className="drop-ring relative rounded-xl cursor-pointer transition group"
           style={{
-            padding: '22px 16px',
+            padding: '22px 16px 40px',
             background: dragOver ? 'color-mix(in oklch, var(--accent) 6%, var(--bg-2))' : 'var(--bg-2)',
             borderColor: dragOver ? 'var(--accent)' : 'transparent'
           }}
@@ -209,24 +239,36 @@ export function QueuePanel({
               <Icon name="upload-cloud" size={20}/>
             </div>
             <div className="text-[14px] font-medium">
-              {dragOver ? 'Drop to upload' : 'Add files to queue'}
-            </div>
-            <div className="text-[12px] mono tracking-wider uppercase" style={{color:'var(--text-mut)'}}>
-              MP3 · WAV · M4A · FLAC · OGG · MP4
+              {picker.opening ? 'Selecting files…' : dragOver ? 'Drop files to extract audio' : 'Add files to queue'}
             </div>
           </div>
+          <button
+            type="button"
+            aria-label="Supported file formats"
+            data-tip="Supported formats: MP3 · WAV · M4A · FLAC · OGG · MP4 · MKV · MKA · MOV"
+            onClick={event => event.stopPropagation()}
+            className="absolute bottom-2 left-2 w-7 h-7 rounded-md flex items-center justify-center transition hover:bg-[var(--bg-3)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            style={{color:'var(--text-mut)'}}
+          >
+            <Icon name="info" size={15}/>
+          </button>
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".mp3,.wav,.m4a,.flac,.ogg,.mp4,audio/*,video/mp4"
+            accept=".mp3,.wav,.m4a,.flac,.ogg,.mp4,.mkv,.mka,.mov,audio/*,video/mp4,video/x-matroska"
             className="hidden"
+            onClick={event => event.stopPropagation()}
             onChange={(e) => {
               if (e.target.files?.length) onAdd(Array.from(e.target.files));
               e.target.value = '';
             }}
           />
         </div>
+        <div className="mt-2 text-[11.5px] text-center" style={{color:'var(--text-mut)'}}>Audio is automatically extracted from videos.</div>
+        <button className="mt-2 w-full text-xs underline" onClick={() => setShowCopies(true)}>Saved audio</button>
+        {showCopies && <AudioCopiesPanel onClose={() => setShowCopies(false)} onDeleted={onAudioDeleted} />}
+        {picker.error && <div className="mt-2 text-xs" role="alert" style={{color:'var(--danger)'}}>{picker.error}</div>}
       </div>
 
       {/* Queue header */}
@@ -282,7 +324,7 @@ export function QueuePanel({
       {/* Start All */}
       <div className="p-4 pt-3 border-t flex flex-col gap-2" style={{borderColor:'var(--line)'}}>
         <button
-          disabled={activeCount === 0 || isProcessingAny}
+          disabled={activeCount === 0 || isProcessingAny || files.some(f => f.inspecting)}
           onClick={onStartAll}
           className="w-full h-11 rounded-lg text-[14px] font-medium flex items-center justify-center gap-2 transition disabled:opacity-40 disabled:cursor-not-allowed relative overflow-hidden group"
           style={{

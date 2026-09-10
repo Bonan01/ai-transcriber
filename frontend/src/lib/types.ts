@@ -6,6 +6,7 @@ export type TranscriptionStatus =
   | "loading_model"
   | "transcribing"
   | "diarizing"
+  | "reviewing"
   | "done"
   | "error";
 
@@ -14,19 +15,81 @@ export const ACTIVE_STATUSES: TranscriptionStatus[] = [
   "loading_model",
   "transcribing",
   "diarizing",
+  "reviewing",
 ];
 
 export const isActiveStatus = (s: TranscriptionStatus): boolean =>
   ACTIVE_STATUSES.includes(s);
 
 export interface Segment {
+  id?: string;
   start: number;
   end: number;
   text: string;
   speaker?: string;
+  track?: number;
+}
+
+export interface RecognitionReview {
+  id: string;
+  track: number;
+  speaker: string;
+  start: number;
+  end: number;
+  listen_start: number;
+  listen_end: number;
+  reasons: string[];
+  original: Segment[];
+  alternative: Segment[];
+  comparison: "different" | "matched" | "unavailable";
+  status: "pending" | "matched" | "kept" | "accepted" | "edited";
+  applied_segments?: Segment[];
+  notice?: string;
+}
+
+export interface RecognitionLibrary {
+  terms: { id: string; text: string; created_at: string }[];
+  corrections: { id: string; original: string; confirmed: string; source: string; speaker: string; start: number; end: number; suggestions: string[]; created_at: string }[];
+}
+
+export interface AudioTrack {
+  index: number;
+  title: string;
+  codec: string;
+  channels: number;
+  start: number;
+  duration: number | null;
+}
+
+export interface TrackSpeaker {
+  index: number;
+  speaker: string;
+}
+
+export interface PreparedMedia {
+  media_id: string;
+  tracks: AudioTrack[];
+  cache_id?: string;
+  audio_size?: number;
+  source_size?: number;
+  audio_path?: string;
+  managed?: boolean;
+  reused?: boolean;
+}
+
+export type PreparationState = "waiting" | "inspecting" | "extracting" | "verifying" | "ready" | "error" | "cancelled";
+export interface MediaPreparation extends Partial<PreparedMedia> {
+  preparation_id: string;
+  filename: string;
+  size: number;
+  state: PreparationState;
+  progress: number | null;
+  error?: string;
 }
 
 export interface QueuedFile {
+  reviews?: RecognitionReview[];
+  reviewEnabled?: boolean;
   localId: string;
   backendId?: string;
   file: File;
@@ -35,6 +98,17 @@ export interface QueuedFile {
   warning?: string;
   resultText: string;
   segments: Segment[];
+  mediaId?: string;
+  cacheId?: string;
+  audioSize?: number;
+  sourceSize?: number;
+  audioPath?: string;
+  preparation?: MediaPreparation;
+  audioTracks?: AudioTrack[];
+  trackSpeakers?: TrackSpeaker[];
+  inspecting?: boolean;
+  inspectionError?: string;
+  progress?: number;
   /** Audio duration in seconds (set from backend info event) */
   duration?: number;
   /** Detected language code (e.g. "en", "ru") */
@@ -73,21 +147,40 @@ export interface ProgressData {
   end?: number;
   duration?: number;
   detected_language?: string;
+  speaker?: string;
+  track?: number;
+  progress?: number;
+  media_id?: string;
+  audio_tracks?: AudioTrack[];
+  track_speakers?: TrackSpeaker[];
   result?: {
+    reviews?: RecognitionReview[];
+    review_enabled?: boolean;
     text: string;
     segments: Segment[];
     language: string;
     duration?: number;
     warning?: string;
+    audio_tracks?: AudioTrack[];
+    track_speakers?: TrackSpeaker[];
   };
 }
 
 export interface HistoryRecord {
+  cacheId?: string;
+  audioSize?: number;
+  sourceSize?: number;
+  audioPath?: string;
+  status?: "idle" | "done";
+  reviews?: RecognitionReview[];
+  reviewEnabled?: boolean;
   localId: string;
   backendId?: string;
   name: string;
   resultText: string;
   segments: Segment[];
+  audioTracks?: AudioTrack[];
+  trackSpeakers?: TrackSpeaker[];
   warning?: string;
   duration?: number;
   detectedLanguage?: string;
@@ -100,6 +193,7 @@ export type ThemeMode = "dark" | "light" | "system";
 export type AccuracyMode = "standard" | "high";
 
 export interface AppSettings {
+  reviewEnabled: boolean;
   modelSize: string;
   language: string;
   temperature: number;
@@ -111,6 +205,7 @@ export interface AppSettings {
   vadFilter: boolean;
   vadThreshold: number;
   diarizationEnabled: boolean;
+  tracksToSpeakers: boolean;
   accuracyMode: AccuracyMode;
   speakerCount: number;
 }

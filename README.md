@@ -32,6 +32,21 @@ AI Transcriber is a desktop application that transcribes audio and video files *
 - 💾 **Persistent transcript history** — completed transcripts and edits are stored in local app data
 - 📤 **Export formats** — save as `.txt`, `.srt`, `.vtt`, or `.json`
 - 🗣️ **Speaker recognition** — bundled in desktop releases and optional to enable per transcription
+- 🎚️ **Separate speaker tracks** — choose isolated audio tracks from OBS recordings, preview/name each voice and merge their transcripts by timestamp
+- **Review uncertain sections** — compare contextual second-pass versions, listen to the correct track and explicitly confirm or undo changes. Enable it in Settings before starting a new transcription.
+- **Recognition library** — open Library in the header to manage approved names/terms and saved correction examples. Approved dictionary entries guide future recognition; the model does not train itself on unverified transcripts.
+
+After processing, open **Review** above the transcript to inspect flagged sections.
+Keep the original, choose the second version, or edit and confirm the wording.
+The original remains available; later manual edits are protected from stale proposals.
+**Save confirmed wording to library** stores an example; adding a suggested word
+to the dictionary is a separate explicit action. Undo removes that decision's
+saved example but keeps independently approved dictionary entries.
+Up to 20 contextual second passes are shared between selected tracks. Other
+flagged sections remain available for listening. Matching versions and unflagged
+sections are not a guarantee of accuracy. Old transcripts require a new run to
+generate comparisons. **Attach recording to listen** restores playback from
+history without rerunning recognition.
 
 ---
 
@@ -127,6 +142,61 @@ npm run dev
 $env:AITRANSCRIBER_FRONTEND_URL="http://127.0.0.1:3000"
 python app.py
 ```
+
+### OBS recordings with separate audio tracks
+
+Record each voice on its own audio track (for example, microphone and Discord).
+You may also record a combined mix for normal playback. The app supports MP4 and
+MKV containers. In the desktop app, click **Add files to queue** to open recordings
+directly from disk, including videos larger than 500 MB. Desktop file dropping uses
+the same native path. Videos appear in the queue immediately while the app extracts
+all audio tracks in the background, without decoding video or re-encoding audio.
+The queue shows preparation progress and the final audio size. Audio-only copies
+are saved in `audio-only` (shared by development releases in the project folder),
+and reused on subsequent imports and after restarting the app. MP4 audio normally
+uses M4A; other supported codecs use audio-only Matroska (MKA). Original files are
+never overwritten. Plain browser uploads retain the 500 MB limit. A stereo track still counts as one
+track; left/right channel separation is not the same as multiple container tracks.
+
+1. Add the recording and wait for audio preparation to finish. It can be cancelled from its queue card.
+2. Enable **Settings → Audio Tracks → Speakers from audio tracks** (off by default).
+3. Above the transcript, preview the tracks, select at least two isolated speaker
+   tracks, and name each speaker. Leave the combined mix, game audio and music
+   unchecked; including the mix duplicates speech.
+4. Start transcription. The selected tracks share the original timeline, including
+   leading silence and timestamp gaps. Overlapping speech remains overlapping.
+   Word-level timing is enabled automatically in track mode. Short neighboring
+   fragments from one speaker become one turn; long pauses and another speaker's
+   reply keep turns separate. Re-transcribe older results to apply the new timing.
+5. Click a transcript timestamp to play that speaker's track. The player also has
+   a track selector. Edit/export the merged dialogue as usual.
+
+TXT exports include each segment's start time as `[HH:MM:SS]`. Use SRT for video
+subtitles, VTT for web subtitles, and JSON for structured processing of segments,
+speaker labels and timestamps. The header shows the running application version.
+
+This mode assigns speakers by source track and does not use pyannote or require a
+Hugging Face token. If a file has one audio track, it is transcribed normally with
+a visible notice and without speaker labels. Turning the mode off restores the
+usual first-track processing and optional voice recognition settings.
+
+Sources and decoded previews are temporary for the app session; history stores
+text, timing, speaker names and track metadata, not the original recording.
+Saved audio reconnects after restarting the app. Older history entries may still
+require **Attach recording to listen** or **Transcribe again** to select their source.
+Open **Сохранённое аудио** below the import area to see the storage folder and delete
+individual generated copies separately from the queue. Deleting a copy preserves
+the transcript and the original recording; playback then needs the source again.
+Large previews can take a moment to prepare. Separate tracks improve attribution;
+they do not guarantee error-free words or remove echo/voice leakage.
+
+For development verification, run `python -m unittest discover -s tests -v` and
+`npm test` / `npm run lint` in `frontend`. After building the frontend, the
+`frontend/tests/verify-ui.cjs` and `verify-tracks-ui.cjs` scripts use Playwright with
+an isolated mocked API. `python scripts/check_multitrack.py` exercises the actual
+worker offline with the cached Small model and speech excerpts bundled with
+pyannote; results go under `build/diagnostics/multitrack`. A packaged executable
+can check its audio libraries and timeline decoder with `--health-check-tracks`.
 
 ### Building for Production
 

@@ -21,6 +21,8 @@ interface Props {
   vadFilter: boolean; setVadFilter: (v: boolean) => void;
   vadThreshold: number; setVadThreshold: (v: number) => void;
   diarizationEnabled: boolean; setDiarizationEnabled: (v: boolean) => void;
+  tracksToSpeakers: boolean; setTracksToSpeakers: (v: boolean) => void;
+  reviewEnabled: boolean; setReviewEnabled: (v: boolean) => void;
   accuracyMode: AccuracyMode; setAccuracyMode: (v: AccuracyMode) => void;
   speakerCount: number; setSpeakerCount: (v: number) => void;
   isVisible: boolean;
@@ -33,6 +35,7 @@ export function SettingsPanel({
   hfToken, setHfToken, theme, setTheme, accent, setAccent,
   vadFilter, setVadFilter, vadThreshold, setVadThreshold,
   diarizationEnabled, setDiarizationEnabled, accuracyMode, setAccuracyMode,
+  tracksToSpeakers, setTracksToSpeakers, reviewEnabled, setReviewEnabled,
   speakerCount, setSpeakerCount,
   isVisible, onClose
 }: Props) {
@@ -258,6 +261,14 @@ export function SettingsPanel({
             </Row>
           </Section>
 
+          <Section title="Review">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[13px]">Review uncertain sections</span>
+              <ToggleSwitch value={reviewEnabled} onChange={setReviewEnabled} label="Review uncertain sections" />
+            </div>
+            <p className="text-xs leading-relaxed mt-2" style={{color:'var(--text-mut)'}}>Check suspicious wording and timing with surrounding audio. Generates up to 20 second-pass comparisons per recording; takes extra time. You choose which version to keep. Applies to new transcriptions.</p>
+          </Section>
+
           {/* Hardware */}
           <Section title="Hardware">
             <Row label="Hardware Device">
@@ -318,7 +329,19 @@ export function SettingsPanel({
           </Section>
 
           {/* Speaker recognition */}
+          <Section title="Audio Tracks">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[13px]">Speakers from audio tracks</span>
+              <ToggleSwitch value={tracksToSpeakers} onChange={setTracksToSpeakers} label="Speakers from audio tracks" />
+            </div>
+            <p className="mt-2 text-[12px] leading-relaxed" style={{color:'var(--text-mut)'}}>
+              For OBS recordings with one isolated voice per track. Select and name the speaker tracks above the transcript. No Hugging Face token needed.
+            </p>
+          </Section>
+
           <Section title="Speaker Recognition">
+            {tracksToSpeakers && <p className="mb-3 text-[12px]" style={{color:'var(--text-mut)'}}>Voice recognition is inactive while speakers are assigned by audio track.</p>}
+            <fieldset disabled={tracksToSpeakers} className="min-w-0" style={{opacity: tracksToSpeakers ? 0.45 : 1}}>
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-1.5">
@@ -331,6 +354,7 @@ export function SettingsPanel({
                 </div>
                 <ToggleSwitch
                   value={diarizationEnabled}
+                  label="Recognize speakers"
                   onChange={setDiarizationEnabled}
                   disabled={!cudaInfo.has_diarization && !diarizationEnabled}
                 />
@@ -417,6 +441,7 @@ export function SettingsPanel({
                 </span>
               </div>
             </div>
+            </fieldset>
           </Section>
 
             </>
@@ -707,7 +732,7 @@ function SysRow({ k, v, bad }: { k: string, v: string, bad?: boolean }) {
   );
 }
 
-function ToggleSwitch({ value, onChange, disabled = false }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+function ToggleSwitch({ value, onChange, disabled = false, label }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean; label?: string }) {
   return (
     <button
       onClick={() => onChange(!value)}
@@ -719,6 +744,7 @@ function ToggleSwitch({ value, onChange, disabled = false }: { value: boolean; o
       }}
       role="switch"
       aria-checked={value}
+      aria-label={label}
     >
       <span
         className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"

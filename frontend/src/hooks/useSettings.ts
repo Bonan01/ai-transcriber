@@ -56,6 +56,8 @@ export function useSettings() {
   const [vadFilter,     setVadFilter]     = useState<boolean>(  isBool(saved.vadFilter)   ? saved.vadFilter    : true);
   const [vadThreshold,  setVadThreshold]  = useState<number>(   isNum(saved.vadThreshold) ? saved.vadThreshold : 0.5);
   const [diarizationEnabled, setDiarizationEnabled] = useState<boolean>(isBool(saved.diarizationEnabled) ? saved.diarizationEnabled : false);
+  const [tracksToSpeakers, setTracksToSpeakers] = useState<boolean>(isBool(saved.tracksToSpeakers) ? saved.tracksToSpeakers : false);
+  const [reviewEnabled, setReviewEnabled] = useState<boolean>(isBool(saved.reviewEnabled) ? saved.reviewEnabled : true);
   const [accuracyMode, setAccuracyMode] = useState<AccuracyMode>(VALID_ACCURACY_MODES.includes(saved.accuracyMode as AccuracyMode) ? saved.accuracyMode as AccuracyMode : "standard");
   const [speakerCount, setSpeakerCount] = useState<number>(isNum(saved.speakerCount) && Number.isInteger(saved.speakerCount) && saved.speakerCount >= 0 && saved.speakerCount <= 6 ? saved.speakerCount : 0);
 
@@ -64,9 +66,9 @@ export function useSettings() {
 
   // Persist settings (excluding hfToken)
   useEffect(() => {
-    const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled, accuracyMode, speakerCount };
+    const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled, tracksToSpeakers, reviewEnabled, accuracyMode, speakerCount };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
-  }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled, accuracyMode, speakerCount]);
+  }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled, tracksToSpeakers, reviewEnabled, accuracyMode, speakerCount]);
 
   // Persist HF token in sessionStorage only
   useEffect(() => {
@@ -114,6 +116,8 @@ export function useSettings() {
     vadFilter, setVadFilter,
     vadThreshold, setVadThreshold,
     diarizationEnabled, setDiarizationEnabled,
+    tracksToSpeakers, setTracksToSpeakers,
+    reviewEnabled, setReviewEnabled,
     accuracyMode, setAccuracyMode,
     speakerCount, setSpeakerCount,
   };

@@ -43,6 +43,7 @@ async function main() {
       else if (endpoint === '/system/cuda') data = { has_cuda: true, has_cublas_pip: true, has_diarization: true, is_frozen: true };
       else if (endpoint === '/system/version') data = { version: 'test' };
       else if (endpoint === '/models') data = [];
+      else if (endpoint === '/media') data = { media_id: 'prepared-source', tracks: [{ index: 0, title: '', codec: 'aac', channels: 2, start: 0, duration: 5 }] };
       else if (endpoint === '/upload' && request.method() === 'POST') data = { file_id: 'retry-task' };
       else if (endpoint === '/system/diarization/check') {
         await route.fulfill({ status: 400, json: { detail: 'The Hugging Face token is invalid or expired.' }, headers: { 'access-control-allow-origin': '*' } });
@@ -54,7 +55,7 @@ async function main() {
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.getByText('Original speech.', { exact: true }).waitFor();
     assert.equal(await page.locator('textarea').count(), 0, 'transcript is read-only by default');
-    assert.match(await page.getByRole('alert').filter({ hasText: 'Transcript saved without speaker labels' }).innerText(), /Transcript saved without speaker labels/);
+    assert.match(await page.getByRole('alert').filter({ hasText: 'Transcription notice' }).innerText(), /Transcription notice/);
     const editButton = page.getByRole('button', { name: 'Edit', exact: true });
     const editStart = await editButton.boundingBox();
     await editButton.click();
@@ -63,7 +64,7 @@ async function main() {
     await page.waitForTimeout(300);
     const editEnd = await page.getByRole('button', { name: 'Editing', exact: true }).boundingBox();
     assert(editStart && editMiddle && editEnd && editMiddle.x > editStart.x && editEnd.x > editMiddle.x,
-      'Edit button should slide right while Search and Export collapse');
+      `Edit button should slide right while Search and Export collapse: ${JSON.stringify({ editStart, editMiddle, editEnd })}`);
     assert.equal(await page.getByRole('button', { name: 'Export', exact: true }).count(), 0);
     await page.screenshot({ path: path.join(artifacts, 'edit-toolbar.png') });
     assert.equal(await page.getByRole('button', { name: 'Save', exact: true }).count(), 0);
@@ -132,7 +133,7 @@ async function main() {
     await page.getByRole('button', { name: 'Information about VAD Filter', exact: true }).click();
     assert.equal(await page.getByText('Skips silence to improve speed').count(), 0);
     const password = page.locator('input[type="password"]');
-    await page.getByRole('switch').nth(1).click();
+    await page.getByRole('switch', { name: 'Recognize speakers', exact: true }).click();
     await page.getByLabel('Number of speakers').selectOption('2');
     assert.equal(await page.getByLabel('Number of speakers').inputValue(), '2');
     await password.fill('fake-test-token');

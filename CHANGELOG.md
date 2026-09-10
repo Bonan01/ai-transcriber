@@ -7,7 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-09-05
+## [1.0.4] - 2026-09-11
+
+### Added
+- Automatic background audio extraction for desktop video imports, with immediate queue cards, real preparation progress, cancellation and verified lossless multitrack copying. Native file dropping opens recordings directly from disk.
+- Persistent audio copies in `audio-only`, exact audio sizes, folder access, reuse after restart and separate managed-copy deletion. Original recordings and transcript edits are preserved.
+- Added an optional contextual second-pass review (on by default), with bounded retries shared between speaker tracks, suspicious timing/confidence/repetition flags, side-by-side proposals, listening, manual confirmation and reversible choices. Original text is never replaced automatically.
+- Added a local recognition library of explicitly approved vocabulary and confirmed correction examples. Dictionary hints apply to future recordings; unreviewed ASR output never trains the model or enters the dictionary.
+- Preserve comparisons and decisions in history and JSON export; attach an original recording to a saved transcript for listening without transcribing again.
+- Added opt-in Speakers from audio tracks for recordings with an isolated voice on each track, including MKV support.
+- Added automatic track inspection, per-file speaker selection/names, individual track previews and timeline-aware transcript playback.
+- Reuse one prepared upload and one Whisper instance; merge overlapping speech by timestamp and preserve successful tracks when another fails.
+- Preserve track assignments in history and JSON export; single-track files fall back to normal transcription without a Hugging Face token in track mode.
+- Added real-container regression tests, browser workflow checks, an offline Whisper smoke test, and `--health-check-tracks` for packaged builds.
+
+### Fixed
+- Show supported upload formats in an info tooltip, use English throughout audio preparation and saved-copy controls, and match Review to the other settings switches.
+- Let Exit close the window and stop the local server instead of triggering close-to-tray again.
+- Include a start timestamp for every segment in TXT exports and show the running backend version in the window header.
+- Align multitrack transcripts to individual words and rebuild speaker turns across Whisper segment boundaries; split long pauses, join short phrase fragments, and preserve intervening replies and overlapping speech.
+- Open large desktop recordings directly through the native file picker, without the 500 MB upload limit or temporary video copies; keep originals intact during cleanup.
+- Explain the size limit before browser uploads and focus newly added files so their audio-track controls are immediately visible.
+- Keep the export menu above transcript blocks so every format remains clickable.
+- Keep track metadata and progress across WebSocket reconnects and buffer events received before the upload response.
+- Honor queue pause when a file arrives while the queue is waiting for work.
+
+## [1.0.3] - 2026-09-05
 
 ### Added
 - Added optional local speaker recognition with `Speaker 1`, `Speaker 2`, ... labels, model-access checks, and an exact speaker-count setting.
@@ -27,24 +52,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardened uploads, worker cleanup, CUDA detection, packaged paths, subtitle timestamps, and tooltip placement.
 - Prevented a stale queue snapshot from selecting or recovering the wrong local item.
 
-## [1.1.0-beta.8] - 2026-09-05
+## [1.0.3-beta.8] - 2026-09-05
 
 ### Added
 - Added a queue-card action to transcribe a completed file again with the current settings.
 - History-only results can select their original source file before retranscription.
 
-## [1.1.0-beta.7] - 2026-09-05
+## [1.0.3-beta.7] - 2026-09-05
 
 ### Fixed
 - Limited collapsible arrows to Models and System; all other settings remain fully visible.
 
-## [1.1.0-beta.6] - 2026-09-04
+## [1.0.3-beta.6] - 2026-09-04
 
 ### Changed
 - Made Settings sections collapsible with compact chevron controls.
 - Moved System below Models at the bottom of the Transcription tab.
 
-## [1.1.0-beta.5] - 2026-09-04
+## [1.0.3-beta.5] - 2026-09-04
 
 ### Changed
 - Replaced the wide Settings switcher with compact Transcription and Appearance tabs.
@@ -53,18 +78,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed Tiny and Base from selectable and downloadable models; Medium is now the fallback default.
 - Removed the Start and Settings shortcut labels from the title bar while keeping the Settings button.
 
-## [1.1.0-beta.4] - 2026-09-04
+## [1.0.3-beta.4] - 2026-09-04
 
 ### Added
 - Split Settings into focused Processing and Appearance tabs.
 
-## [1.1.0-beta.3] - 2026-09-04
+## [1.0.3-beta.3] - 2026-09-04
 
 ### Added
 - Added Standard and More accurate processing modes with guarded fallback decoding.
 - Added Auto or exact speaker-count selection for speaker recognition.
 
-## [1.1.0-beta.2] - 2026-09-03
+## [1.0.3-beta.2] - 2026-09-03
 
 ### Fixed
 - Moved tooltips outside clipped containers and kept them inside the window, including top-edge window controls.
@@ -77,7 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a model-access check and actionable Hugging Face permission/token errors in Settings.
 - Clarified the VAD speech threshold and added real-audio diagnostic scripts and regression tests.
 
-## [1.1.0-beta.1] - 2026-09-02
+## [1.0.3-beta.1] - 2026-09-02
 
 > Experimental preview. Speaker recognition may be slower and less accurate on overlapping voices or noisy recordings.
 

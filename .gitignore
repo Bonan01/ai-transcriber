@@ -74,6 +74,7 @@ assets/icon.ico
 # ── Project-specific runtime data ─────────────────────────
 models/
 audio/
+/audio-only/
 backups/
 TRASH BY GPT/
 /videos for tests/
