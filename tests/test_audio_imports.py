@@ -6,7 +6,7 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 _test_state = tempfile.TemporaryDirectory(prefix="audio-import-test-state-")
 os.environ["LOCALAPPDATA"] = _test_state.name
@@ -146,7 +146,7 @@ class AudioImportTests(unittest.TestCase):
                 video_recording(source)
                 scripts = []
                 bridge = Api()
-                bridge.set_window(SimpleNamespace(evaluate_js=scripts.append))
+                bridge.set_window(SimpleNamespace(evaluate_js=scripts.append, events=MagicMock()))
                 with patch.object(media, "audio_store", AudioStore(root / "audio")), patch.object(media, "server_loop", asyncio.get_running_loop()):
                     await asyncio.to_thread(bridge._on_native_drop, {"dataTransfer": {"files": [{"name": source.name}]}})
                     self.assertEqual(scripts, [])

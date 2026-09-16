@@ -218,7 +218,7 @@ export function QueuePanel({
   const waitingCount    = files.filter(f => f.status === 'idle' || f.status === 'queued' || f.status === 'error').length;
 
   return (
-    <aside className="flex flex-col min-h-0 border-r relative z-10 w-[360px]" style={{borderColor:'var(--line)', background:'var(--bg-1)'}}>
+    <aside className="queue-panel flex flex-col min-h-0 border-r relative z-10" style={{borderColor:'var(--line)', background:'var(--bg-1)'}}>
       {/* Dropzone */}
       <div className="p-4 pb-3">
         <div

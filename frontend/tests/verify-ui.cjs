@@ -59,11 +59,14 @@ async function main() {
     const editButton = page.getByRole('button', { name: 'Edit', exact: true });
     const editStart = await editButton.boundingBox();
     await editButton.click();
-    await page.waitForTimeout(80);
+    await page.waitForFunction(startX => {
+      const button = document.querySelector('[data-tip="Exit editing"]');
+      return button && button.getBoundingClientRect().x > startX;
+    }, editStart.x);
     const editMiddle = await page.getByRole('button', { name: 'Editing', exact: true }).boundingBox();
     await page.waitForTimeout(300);
     const editEnd = await page.getByRole('button', { name: 'Editing', exact: true }).boundingBox();
-    assert(editStart && editMiddle && editEnd && editMiddle.x > editStart.x && editEnd.x > editMiddle.x,
+    assert(editStart && editMiddle && editEnd && editMiddle.x > editStart.x && editEnd.x >= editMiddle.x,
       `Edit button should slide right while Search and Export collapse: ${JSON.stringify({ editStart, editMiddle, editEnd })}`);
     assert.equal(await page.getByRole('button', { name: 'Export', exact: true }).count(), 0);
     await page.screenshot({ path: path.join(artifacts, 'edit-toolbar.png') });

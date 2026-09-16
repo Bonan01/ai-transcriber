@@ -5,6 +5,7 @@ import { Icon } from "./icons";
 import { KNOWN_MODELS, ModelInfo, CudaInfo, AccentColor, ThemeMode, AccuracyMode, WHISPER_LANGUAGES } from "@/lib/types";
 import { api } from "@/lib/api";
 import { ConfirmModal } from "./ConfirmModal";
+import { computeTypeOptions } from "@/lib/hardware";
 
 type SettingsTab = "processing" | "appearance";
 
@@ -281,12 +282,7 @@ export function SettingsPanel({
             </Row>
             <Row label="Compute Type">
               <Select value={computeType} onChange={setComputeType}
-                options={[
-                  { value: "auto",          label: "Auto" },
-                  { value: "float16",       label: "FP16 (GPU)" },
-                  { value: "int8",          label: "INT8 (CPU)" },
-                  { value: "int8_float16",  label: "INT8+FP16" }
-                ]}/>
+                options={computeTypeOptions(device)}/>
             </Row>
             <Row label="CPU Threads" hint={numWorkers.toString()} disabled={device === 'cuda'}>
               <input type="range" min="1" max="8" step="1"

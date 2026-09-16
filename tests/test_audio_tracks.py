@@ -10,7 +10,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 # Set this before importing backend.config; never touch the desktop app's history.
 _test_data = tempfile.TemporaryDirectory(prefix="aitranscriber-track-tests-")
@@ -200,7 +200,7 @@ class MediaApiTests(unittest.TestCase):
             original = path.read_bytes()
             with patch.object(media, "audio_store", AudioStore(Path(directory) / "audio-cache")), patch("backend.routers.transcription.process_queue", parked_worker), TestClient(app) as client:
                 bridge = Api()
-                bridge.set_window(SimpleNamespace(create_file_dialog=lambda *args, **kwargs: [str(path), str(path.with_name("missing.mkv"))]))
+                bridge.set_window(SimpleNamespace(events=MagicMock(), create_file_dialog=lambda *args, **kwargs: [str(path), str(path.with_name("missing.mkv"))]))
                 with patch.object(media, "MAX_FILE_SIZE", 1):
                     selections = bridge.select_media_files()
                 self.assertIn("preparation_id", selections[0])

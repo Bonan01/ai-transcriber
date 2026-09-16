@@ -55,6 +55,7 @@ export const Icon = ({ name, size = 16, className = '', strokeWidth = 1.75 }: { 
     case 'filter':       return (<svg {...p}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>);
     case 'window-minimize': return (<svg {...p}><path d="M5 12h14"/></svg>);
     case 'window-maximize': return (<svg {...p}><rect x="5" y="5" width="14" height="14" rx="1"/></svg>);
+    case 'window-restore': return (<svg {...p}><path d="M9 5h10v10"/><rect x="5" y="9" width="10" height="10" rx="1"/></svg>);
     default: return null;
   }
 };

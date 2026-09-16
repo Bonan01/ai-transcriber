@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect } from "react";
 import { AppSettings, ThemeMode, AccentColor, AccuracyMode, KNOWN_MODELS } from "@/lib/types";
+import { compatibleComputeType } from "@/lib/hardware";
 
 const STORAGE_KEY = "ai_transcriber_settings";
 const SESSION_HF_KEY = "ai_transcriber_hf_token"; // sessionStorage only — never localStorage
@@ -48,8 +49,12 @@ export function useSettings() {
   const [modelSize,     setModelSize]     = useState<string>(savedModel);
   const [language,      setLanguage]      = useState<string>(   isStr(saved.language)     ? saved.language     : "auto");
   const [temperature,   setTemperature]   = useState<number>(   isNum(saved.temperature)  ? saved.temperature  : 0.0);
-  const [device,        setDevice]        = useState<string>(   isStr(saved.device)       ? saved.device       : "auto");
-  const [computeType,   setComputeType]   = useState<string>(   isStr(saved.computeType)  ? saved.computeType  : "auto");
+  const [device,        updateDevice]     = useState<string>(   isStr(saved.device)       ? saved.device       : "auto");
+  const [computeType,   setComputeType]   = useState<string>(compatibleComputeType(device, isStr(saved.computeType) ? saved.computeType : "auto"));
+  const setDevice = (value: string) => {
+    updateDevice(value);
+    setComputeType(current => compatibleComputeType(value, current));
+  };
   const [numWorkers,    setNumWorkers]     = useState<number>(   isNum(saved.numWorkers)   ? saved.numWorkers   : 1);
   const [theme,         setTheme]         = useState<ThemeMode>(VALID_THEMES.includes(saved.theme as ThemeMode) ? saved.theme as ThemeMode : "dark");
   const [accent,        setAccent]        = useState<AccentColor>(VALID_ACCENTS.includes(saved.accent as AccentColor) ? saved.accent as AccentColor : "blue");

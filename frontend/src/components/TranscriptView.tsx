@@ -9,6 +9,7 @@ import { preparationLabel } from "@/lib/audioPreparation";
 import { ReviewPanel } from "./ReviewPanel";
 import type { ReviewChoice } from "@/lib/review";
 import { useMediaPicker } from "@/hooks/useMediaPicker";
+import { useTranscriptResizeAnchor } from "@/hooks/useTranscriptResizeAnchor";
 
 interface Props {
   file: QueuedFile | undefined;
@@ -26,6 +27,7 @@ function segmentsToText(segments: Segment[]): string {
 }
 
 export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSource }: Props) {
+  const transcriptContent = useTranscriptResizeAnchor(file?.localId);
   const sourceInput = useRef<HTMLInputElement>(null);
   const [sourceError, setSourceError] = useState("");
   const [attaching, setAttaching] = useState(false);
@@ -307,7 +309,7 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
       )}
 
       {/* Header */}
-      <div className="px-8 pt-7 pb-4 flex items-start justify-between gap-6 border-b relative z-20 shrink-0" style={{borderColor:'var(--line)'}}>
+      <div className="transcript-toolbar px-8 pt-7 pb-4 flex items-start justify-between gap-6 border-b relative z-20 shrink-0" style={{borderColor:'var(--line)'}}>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 mb-1 text-[12px] mono uppercase tracking-wider" style={{color:'var(--text-mut)'}}>
             <Icon name="file-doc" size={12}/>
@@ -555,7 +557,7 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
       )}
 
       {/* Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 custom-scrollbar">
+      <div ref={transcriptContent} className="transcript-content flex-1 min-h-0 overflow-y-auto px-8 py-6 custom-scrollbar">
         <div className="max-w-[820px] mx-auto flex flex-col gap-3">
           {file.status === 'done' && !editMode && file.reviewEnabled && <ReviewPanel file={file} canListen={!!audioUrl && !audioError} onChoose={onChooseReview} onListen={(start, end, track) => { seekTo(start, track); stopAt.current = end; setReviewPlayback(true); }} />}
           {file.status === 'done' && !file.reviewEnabled && <p className="text-xs" style={{color:'var(--text-mut)'}}>This result has no second-pass review. Enable Review uncertain sections in Settings and transcribe again to generate comparisons.</p>}
@@ -565,7 +567,7 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
                 const isMatch = searchLower ? matchIndices.has(i) : true;
                 const isDimmed = searchLower && !isMatch;
                 return (
-                  <div key={i} className="fade-up" style={{animationDelay: (Math.min(i, 20) * 40) + 'ms', opacity: isDimmed ? 0.25 : 1, transition: 'opacity .2s'}}>
+                  <div key={i} className="transcript-segment fade-up" style={{animationDelay: (Math.min(i, 20) * 40) + 'ms', opacity: isDimmed ? 0.25 : 1, transition: 'opacity .2s'}}>
                     <SpeakerBlock
                       block={b}
                       onChange={(text) => setDraftSegments(previous => previous.map((segment, index) => index === i ? { ...segment, text } : segment))}

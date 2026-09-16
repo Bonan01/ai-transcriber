@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import uuid
 
 def get_app_base_dir() -> str:
     if getattr(sys, 'frozen', False):
@@ -20,8 +21,11 @@ def _is_writable_dir(path: str) -> bool:
     """Create and probe a directory without leaving a test file behind."""
     try:
         os.makedirs(path, exist_ok=True)
-        fd, probe = tempfile.mkstemp(prefix=".write-test-", dir=path)
-        os.close(fd)
+        # On Windows mkstemp can retry an ACL denial billions of times because
+        # os.access does not reliably reflect directory ACLs. Probe just once.
+        probe = os.path.join(path, f".write-test-{uuid.uuid4().hex}")
+        with open(probe, "xb"):
+            pass
         os.unlink(probe)
         return True
     except OSError:
@@ -73,5 +77,3 @@ os.makedirs(MATPLOTLIB_CONFIG_DIR, exist_ok=True)
 os.environ.setdefault("HF_HOME", DIARIZATION_MODELS_DIR)
 os.environ.setdefault("MPLCONFIGDIR", MATPLOTLIB_CONFIG_DIR)
 os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "0")
-
-WORKER_TIMEOUT = 3600  # 1 hour

@@ -4,6 +4,7 @@ import { useState, useEffect, useSyncExternalStore } from "react";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useSettings } from "@/hooks/useSettings";
 import { useQueue } from "@/hooks/useQueue";
+import { useWindowChrome } from "@/hooks/useWindowChrome";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { QueuePanel } from "@/components/QueuePanel";
@@ -24,6 +25,7 @@ declare global {
         minimize_window: () => Promise<boolean>;
         toggle_maximize_window: () => Promise<boolean>;
         close_window: () => Promise<boolean>;
+        get_window_state?: () => Promise<{maximized: boolean; native_frame: boolean}>;
         select_media_files?: (multiple: boolean) => Promise<LocalMedia[]>;
         open_audio_folder?: (cacheId?: string) => Promise<boolean>;
       };
@@ -64,6 +66,8 @@ function TranscriberApp() {
 
   const settings = useSettings();
   const queue = useQueue(clientId);
+  const { maximized } = useWindowChrome();
+  const [queueOpen, setQueueOpen] = useState(false);
 
   useWebSocket(clientId, queue.applyProgress);
 
@@ -154,14 +158,15 @@ function TranscriberApp() {
 
   return (
     <ErrorBoundary>
-      <div className="h-screen w-full flex flex-col relative overflow-hidden text-[var(--text)] bg-[var(--bg)]">
+      <div className={`app-shell h-screen w-full flex flex-col relative overflow-hidden text-[var(--text)] bg-[var(--bg)] ${queueOpen ? 'queue-open' : ''}`}>
         {/* Top bar */}
         <header
-          className="pywebview-drag-region relative z-10 flex items-center justify-between pl-6 pr-2 py-3 border-b shrink-0 select-none"
+          className="app-titlebar relative z-10 flex items-center justify-between gap-2 pl-6 pr-2 py-3 border-b shrink-0 select-none"
           style={{borderColor:'var(--line)'}}
-          onDoubleClick={() => callWindowApi("toggle_maximize_window")}
         >
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button className="queue-toggle window-control" aria-label="Toggle queue" aria-expanded={queueOpen}
+              onClick={() => setQueueOpen(value => !value)}><Icon name="queue" size={17}/></button>
             <div className="w-9 h-9 rounded-xl flex items-center justify-center"
                  style={{
                    background:'color-mix(in oklch, var(--accent) 14%, transparent)',
@@ -171,18 +176,18 @@ function TranscriberApp() {
               <Icon name="logo" size={18} />
             </div>
             <div className="leading-tight">
-              <div className="text-[17px] font-semibold tracking-tight flex items-center gap-2">
+              <div className="app-title text-[17px] font-semibold tracking-tight flex items-center gap-2">
                 AiTranscriber
                 {appVersion && <span className="text-[11px] font-normal mono" style={{color:'var(--text-mut)'}}>v{appVersion}</span>}
                 {queue.isProcessingAny && (
                   <span className="w-2 h-2 rounded-full live-dot" style={{background:'var(--accent)'}}/>
                 )}
               </div>
-              <div className="text-[13px] mono mt-0.5" style={{color:'var(--text-mut)'}}>whisper-{settings.modelSize} · {settings.device === 'auto' ? 'AUTO' : settings.device.toUpperCase()}</div>
+              <div className="app-subtitle text-[13px] mono mt-0.5 truncate" style={{color:'var(--text-mut)'}}>whisper-{settings.modelSize} · {settings.device === 'auto' ? 'AUTO' : settings.device.toUpperCase()}</div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+          <div className="app-title-actions flex items-center gap-2 shrink-0" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
             <button onClick={() => setShowLibrary(true)} className="h-9 px-3 rounded-lg text-[13px] hover:bg-[var(--bg-3)]" style={{border:'1px solid var(--line)', background:'var(--bg-2)'}}>Library</button>
             <button
               onClick={() => setShowSettings(true)}
@@ -205,10 +210,10 @@ function TranscriberApp() {
               <button
                 onClick={() => callWindowApi("toggle_maximize_window")}
                 className="window-control"
-                aria-label="Maximize or restore window"
-                data-tip="Maximize"
+                aria-label={maximized ? "Restore window" : "Maximize window"}
+                data-tip={maximized ? "Restore" : "Maximize"}
               >
-                <Icon name="window-maximize" size={13}/>
+                <Icon name={maximized ? "window-restore" : "window-maximize"} size={13}/>
               </button>
               <button
                 onClick={() => callWindowApi("close_window")}
@@ -223,11 +228,13 @@ function TranscriberApp() {
         </header>
 
         {/* Main body */}
-        <div className="flex-1 min-h-0 flex relative z-10">
+        <div className="app-body flex-1 min-h-0 relative z-10">
+          <button className="queue-scrim" aria-label="Close queue" onClick={() => setQueueOpen(false)} tabIndex={queueOpen ? 0 : -1}/>
+          <div className="queue-slot">
           <QueuePanel
             files={queue.filesQueue}
             selectedId={queue.selectedLocalId}
-            onSelect={queue.setSelectedLocalId}
+            onSelect={id => { queue.setSelectedLocalId(id); setQueueOpen(false); }}
             onAdd={queue.addFiles}
             onRemove={(id) => {
               const file = queue.filesQueue.find(f => f.localId === id);
@@ -241,8 +248,9 @@ function TranscriberApp() {
               isProcessingAny={queue.isProcessingAny}
               onAudioDeleted={queue.forgetAudioCopy}
           />
+          </div>
 
-          <main className="min-w-0 min-h-0 flex-1 flex flex-col main-sheen relative z-10 w-full">
+          <main className="transcript-main min-w-0 min-h-0 flex flex-col main-sheen relative z-10 w-full">
             {queue.selectedFile && <AudioTrackPanel
               key={`${queue.selectedFile.localId}-${queue.selectedFile.mediaId ?? 'pending'}`}
               file={queue.selectedFile}

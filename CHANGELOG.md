@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-09-16
+
+### Changed
+- Use WebView2's native title-bar regions and Windows sizing borders for drag-to-restore, double-click maximize and Snap. Read the actual maximized state for the window controls and respect each monitor's work area.
+- Make queue and transcript widths fluid. On narrow windows, keep the transcript readable and open the queue from a header button. Allow toolbar controls to wrap and defer off-screen transcript layout during resizing.
+- Add lossless solid 7z release packaging with a ZIP alternative, runtime-only file selection, archive integrity checks and SHA-256 manifests. Preserve all CPU, CUDA and speaker-recognition libraries; exclude adjacent user data and models.
+
+## [1.0.5] - 2026-09-13
+
+### Fixed
+- Reset incompatible saved GPU precision when using CPU, hide FP16 options for CPU, and reject incompatible CPU requests before queueing. Auto selects a precision supported by the actual device.
+- Download missing models only on a cache miss. Hardware and corrupt-model errors no longer trigger a misleading download retry; memory and CUDA errors include recovery steps.
+- Allow transcription to run for more than an hour without a forced timeout. Explicit cancellation, process-crash detection, and queue cleanup remain available.
+- Avoid excessive Windows permission retries when probing writable folders; an access denial immediately allows the application to try its fallback location.
+
 ## [1.0.4] - 2026-09-11
 
 ### Added

@@ -15,7 +15,8 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from werkzeug.utils import secure_filename
 
-from backend.config import DIARIZATION_MODELS_DIR, MODELS_DIR, WORKER_TIMEOUT
+from backend.config import DIARIZATION_MODELS_DIR, MODELS_DIR
+from backend.hardware import explain_hardware_error, resolve_hardware, validate_cpu_compute_type
 from backend.diarization import MODEL_ID, explain_diarization_error
 from backend.routers.models import KNOWN_MODELS
 from backend.routers import media, library
@@ -357,6 +358,10 @@ async def upload_audio(
         raise HTTPException(status_code=400, detail="Invalid device provided")
     if compute_type not in ALLOWED_COMPUTE_TYPES:
         raise HTTPException(status_code=400, detail="Invalid compute_type provided")
+    try:
+        validate_cpu_compute_type(device, compute_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if accuracy_mode not in ALLOWED_ACCURACY_MODES:
         raise HTTPException(status_code=400, detail="Invalid accuracy_mode provided")
     if speaker_count != 0 and not 1 <= speaker_count <= MAX_SPEAKERS:
@@ -504,8 +509,10 @@ async def resume_queue():
 
 
 def transcribe_worker(task_data, progress_queue, result_queue):
+    device = task_data.get("device", "auto")
     try:
         from faster_whisper import WhisperModel
+        from huggingface_hub.errors import LocalEntryNotFoundError
 
         model_size = task_data["model_size"]
         device = task_data["device"]
@@ -521,21 +528,10 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         accuracy_mode = task_data.get("accuracy_mode", "standard")
         speaker_count = task_data.get("speaker_count", 0)
 
+        device, compute_type = resolve_hardware(device, compute_type)
         progress_queue.put(
             {"type": "status", "status": "loading_model", "message": f"Loading '{model_size}' on {device.upper()}..."}
         )
-
-        if device == "auto":
-            try:
-                import ctranslate2
-
-                ctranslate2.get_supported_compute_types("cuda")
-                device = "cuda"
-            except Exception:
-                device = "cpu"
-
-        if compute_type == "auto":
-            compute_type = "float16" if device == "cuda" else "int8"
 
         model_kwargs = {
             "device": device,
@@ -545,22 +541,12 @@ def transcribe_worker(task_data, progress_queue, result_queue):
             "download_root": MODELS_DIR,
         }
         try:
-            try:
-                model = WhisperModel(model_size, local_files_only=True, **model_kwargs)
-            except Exception as exc:
-                if "cublas" in str(exc).lower() or "cudnn" in str(exc).lower():
-                    raise
-                progress_queue.put(
-                    {"type": "status", "status": "loading_model", "message": f"Downloading '{model_size}' model..."}
-                )
-                model = WhisperModel(model_size, local_files_only=False, **model_kwargs)
-        except Exception as exc:
-            error_message = str(exc)
-            if "cublas" in error_message.lower() or "cudnn" in error_message.lower():
-                raise RuntimeError(
-                    "CUDA runtime is unavailable. Use a CUDA-enabled build or switch Hardware Device to CPU."
-                ) from exc
-            raise
+            model = WhisperModel(model_size, local_files_only=True, **model_kwargs)
+        except LocalEntryNotFoundError:
+            progress_queue.put(
+                {"type": "status", "status": "loading_model", "message": f"Downloading '{model_size}' model..."}
+            )
+            model = WhisperModel(model_size, local_files_only=False, **model_kwargs)
 
         progress_queue.put({"type": "status", "status": "transcribing", "message": "Starting transcription..."})
 
@@ -699,7 +685,7 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         result["review_enabled"] = review_enabled
         result_queue.put({"success": True, "result": result})
     except Exception as exc:
-        result_queue.put({"success": False, "error": str(exc)})
+        result_queue.put({"success": False, "error": explain_hardware_error(exc, device)})
 
 
 async def _forward_worker_message(file_id: str, client_id: str, message: dict) -> None:
@@ -772,9 +758,7 @@ async def process_queue():
         result_queue = mp.Queue()
         process = mp.Process(target=transcribe_worker, args=(task, progress_queue, result_queue))
         active_processes[file_id] = process
-        started_at = asyncio.get_running_loop().time()
         result = None
-        timed_out = False
         process_started = False
 
         try:
@@ -789,23 +773,8 @@ async def process_queue():
                 if result is not None:
                     break
 
-                elapsed = asyncio.get_running_loop().time() - started_at
-                if elapsed > WORKER_TIMEOUT and process.is_alive():
-                    logger.error("Worker for %s timed out after %ss", file_id, WORKER_TIMEOUT)
-                    process.terminate()
-                    process.join(timeout=3.0)
-                    timed_out = True
-                    await send_progress(
-                        client_id,
-                        {
-                            "event": "status",
-                            "file_id": file_id,
-                            "status": "error",
-                            "message": f"Transcription timed out after {WORKER_TIMEOUT // 60} minutes.",
-                        },
-                    )
-                    break
-
+                # A long model load or inference is not a failure. Explicit
+                # cancellation and process exit are handled independently.
                 if not process.is_alive():
                     process.join(timeout=1.0)
                     await _drain_progress_queue(file_id, client_id, progress_queue)
@@ -819,52 +788,51 @@ async def process_queue():
 
             await _drain_progress_queue(file_id, client_id, progress_queue)
 
-            if not timed_out:
-                if result is None:
-                    current_status = task_snapshots.get(file_id, {}).get("status")
-                    if current_status != "error":
-                        await send_progress(
-                            client_id,
-                            {
-                                "event": "status",
-                                "file_id": file_id,
-                                "status": "error",
-                                "message": "Transcription process terminated unexpectedly.",
-                            },
-                        )
-                elif result["success"]:
-                    completion_message = result["result"].get("warning") or "Transcription complete."
-                    await send_progress(
-                        client_id,
-                        {
-                            "event": "status",
-                            "file_id": file_id,
-                            "status": "done",
-                            "message": completion_message,
-                            "result": result["result"],
-                        },
-                    )
-                    try:
-                        from plyer import notification
-
-                        notification.notify(
-                            title="AI Transcriber",
-                            message=f"Finished: {task['filename']}",
-                            app_name="AI Transcriber",
-                            timeout=5,
-                        )
-                    except Exception:
-                        pass
-                else:
+            if result is None:
+                current_status = task_snapshots.get(file_id, {}).get("status")
+                if current_status != "error":
                     await send_progress(
                         client_id,
                         {
                             "event": "status",
                             "file_id": file_id,
                             "status": "error",
-                            "message": result["error"],
+                            "message": "Transcription process terminated unexpectedly.",
                         },
                     )
+            elif result["success"]:
+                completion_message = result["result"].get("warning") or "Transcription complete."
+                await send_progress(
+                    client_id,
+                    {
+                        "event": "status",
+                        "file_id": file_id,
+                        "status": "done",
+                        "message": completion_message,
+                        "result": result["result"],
+                    },
+                )
+                try:
+                    from plyer import notification
+
+                    notification.notify(
+                        title="AI Transcriber",
+                        message=f"Finished: {task['filename']}",
+                        app_name="AI Transcriber",
+                        timeout=5,
+                    )
+                except Exception:
+                    pass
+            else:
+                await send_progress(
+                    client_id,
+                    {
+                        "event": "status",
+                        "file_id": file_id,
+                        "status": "error",
+                        "message": result["error"],
+                    },
+                )
         except Exception as exc:
             logger.exception("Failed to manage transcription process %s: %s", file_id, exc)
             await send_progress(

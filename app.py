@@ -52,6 +52,7 @@ import webview
 from backend.main import app as fastapi_app
 import pystray
 from PIL import Image, ImageDraw
+from backend.window_chrome import WindowChrome
 
 _server = None
 
@@ -102,10 +103,16 @@ else:
 class Api:
     def __init__(self):
         self._window = None
-        self._maximized = False
 
     def set_window(self, window):
         self._window = window
+        self._chrome = WindowChrome(window)
+        window.events.before_show += self._chrome.install
+
+    def get_window_state(self):
+        return {"maximized": self._chrome.is_maximized() if self._window else False,
+                "native_frame": bool(self._window and self._chrome.hwnd),
+                "native_drag": bool(self._window and self._chrome.native_drag)}
 
     def minimize_window(self):
         if self._window:
@@ -115,12 +122,11 @@ class Api:
     def toggle_maximize_window(self):
         if not self._window:
             return False
-        if self._maximized:
+        if self._chrome.is_maximized():
             self._window.restore()
         else:
             self._window.maximize()
-        self._maximized = not self._maximized
-        return self._maximized
+        return self._chrome.is_maximized()
 
     def close_window(self):
         """Match the old native close button: keep the app running in the tray."""
@@ -413,7 +419,7 @@ if __name__ == '__main__':
         js_api=api,
         width=1200,
         height=800,
-        min_size=(900, 600),
+        min_size=(500, 420),
         background_color="#050505",
         frameless=True,
         easy_drag=False,

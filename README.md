@@ -54,14 +54,14 @@ history without rerunning recognition.
 
 ### Download
 
-Go to the [Releases page](https://github.com/Bonan01/ai-transcriber/releases) and download the latest `AiTranscriber_v*.zip`. A release built with the optional NVIDIA runtime supports CUDA; otherwise the same application falls back to CPU.
+Go to the [Releases page](https://github.com/Bonan01/ai-transcriber/releases) and download the latest `AiTranscriber_v*` archive. When available, `.7z` is the smaller download (extract it with [7-Zip](https://www.7-zip.org/)); `.zip` is the compatibility alternative. Both contain the same application. A release built with the optional NVIDIA runtime supports CUDA; otherwise the same application falls back to CPU.
 
 > **Note:** Whisper models are **not included** in the download. Download one (~75–3100 MB depending on model size) from the Models section in Settings.
 
 ### Getting Started
 
 1. Extract the archive to any folder
-2. Run `AiTranscriber_vX.Y.Z.exe`
+2. Run the `AiTranscriber` executable inside the extracted folder
 3. Open **Settings → Models** and download a Whisper model (for example `small` or `medium`)
 4. Drop an audio file and transcribe!
 
@@ -215,6 +215,25 @@ backend\venv\Scripts\python -m pip install -r requirements-build.txt
 ```
 
 Output: `dist/AiTranscriber/AiTranscriber_vX.Y.Z.exe`
+
+To create a smaller download without removing CPU, CUDA or speaker recognition,
+install [7-Zip](https://www.7-zip.org/) and package the built application:
+
+```powershell
+backend\venv\Scripts\python scripts\package_release.py --source dist\AiTranscriber --output dist\releases\AiTranscriber_vX.Y.Z.7z
+```
+
+Use a `.zip` output extension for a compatible ZIP alternative. The `.7z` archive
+uses stronger solid compression; both formats preserve every runtime file, so
+the extracted application has the same size and features. Extract the entire
+archive before launching the executable.
+
+The packager includes only the executable and `_internal`. Adjacent models,
+recordings, history and other user data are excluded. It refuses links inside
+the runtime and existing output files, checks archive integrity, and writes a
+SHA-256 manifest next to the archive. Run the extracted executable with
+`--health-check-tracks` and `--health-check-diarization` before distributing it;
+the latter requires the already downloaded speaker model cache.
 
 ---
 
