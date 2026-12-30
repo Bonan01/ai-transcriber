@@ -21,7 +21,8 @@ from backend.diarization import MODEL_ID, explain_diarization_error
 from backend.routers.models import KNOWN_MODELS
 from backend.routers import media, library
 from backend.review import MAX_SECOND_PASSES, attach_reviews, compare_track
-from backend.audio_tracks import ALLOWED_EXTENSIONS, probe_audio
+from backend.progress import DiarizationProgress, stage_progress
+from backend.audio_tracks import ALLOWED_EXTENSIONS, decode_track, probe_audio
 from backend.multitrack import transcribe_tracks, validate_track_speakers
 
 
@@ -49,6 +50,9 @@ active_processes: dict[str, mp.Process] = {}
 queue_state = {"is_paused": False}
 pending_tasks: dict[str, dict] = {}
 task_snapshots: dict[str, dict] = {}
+# Keep cancellation separate from snapshots: a forgotten active task must remain
+# cancelled until its process and buffered messages have been disposed of.
+_cancelled_tasks: set[str] = set()
 _upload_timestamps: dict[str, list[float]] = defaultdict(list)
 
 
@@ -199,10 +203,15 @@ def _update_snapshot(client_id: str, message: dict) -> None:
 
     if message.get("filename"):
         snapshot["filename"] = message["filename"]
-    for key in ("progress", "media_id", "audio_tracks", "track_speakers"):
+    status = message.get("status")
+    if status in VALID_STATUSES and status != snapshot["status"]:
+        snapshot["progress"] = None
+        snapshot["progress_stage"] = None
+    if "progress_stage" in message and message["progress_stage"] != snapshot.get("progress_stage"):
+        snapshot["progress"] = None
+    for key in ("progress", "progress_stage", "media_id", "audio_tracks", "track_speakers"):
         if key in message:
             snapshot[key] = message[key]
-    status = message.get("status")
     if status in VALID_STATUSES:
         snapshot["status"] = status
     if message.get("message"):
@@ -255,6 +264,7 @@ def _snapshot_message(snapshot: dict) -> dict:
         "audio_tracks": snapshot.get("audio_tracks"),
         "track_speakers": snapshot.get("track_speakers"),
         "progress": snapshot.get("progress"),
+        "progress_stage": snapshot.get("progress_stage"),
         "result": {
             "text": snapshot.get("text", ""),
             "segments": snapshot.get("segments", []),
@@ -301,7 +311,9 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
             active_connections.pop(client_id, None)
 
 
-async def send_progress(client_id: str, message: dict):
+async def send_progress(client_id: str, message: dict, *, allow_cancelled: bool = False):
+    if message.get("file_id") in _cancelled_tasks and not allow_cancelled:
+        return
     _update_snapshot(client_id, message)
     websocket = active_connections.get(client_id)
     if websocket is None:
@@ -481,6 +493,7 @@ async def cancel_task(file_id: str):
 
     process = active_processes.get(file_id)
     if process is not None:
+        _cancelled_tasks.add(file_id)
         snapshot = task_snapshots.get(file_id, {})
         client_id = snapshot.get("client_id")
         if process.is_alive():
@@ -490,10 +503,19 @@ async def cancel_task(file_id: str):
             await send_progress(
                 client_id,
                 {"event": "status", "file_id": file_id, "status": "error", "message": "Cancelled by user"},
+                allow_cancelled=True,
             )
         return {"status": "terminated"}
 
     return {"status": "not_found"}
+
+
+@router.delete("/tasks/{file_id}")
+async def forget_task(file_id: str):
+    """Remove a queue card from reconnect snapshots, including active work."""
+    await cancel_task(file_id)
+    task_snapshots.pop(file_id, None)
+    return {"status": "forgotten"}
 
 
 @router.post("/pause")
@@ -548,7 +570,7 @@ def transcribe_worker(task_data, progress_queue, result_queue):
             )
             model = WhisperModel(model_size, local_files_only=False, **model_kwargs)
 
-        progress_queue.put({"type": "status", "status": "transcribing", "message": "Starting transcription..."})
+        stage_progress(progress_queue, "transcribing", "Preparing audio", "Preparing audio for transcription...")
 
         vad_parameters = {"threshold": vad_threshold} if vad_filter else {}
         decode_kwargs = decoding_options(accuracy_mode, temperature)
@@ -559,12 +581,11 @@ def transcribe_worker(task_data, progress_queue, result_queue):
             result_queue.put({"success": True, "result": result})
             return
         review_enabled = task_data.get("review_enabled", False)
-        review_audio = None
-        if review_enabled:
-            from faster_whisper.audio import decode_audio
-            review_audio = decode_audio(temp_file_path, sampling_rate=16000)
+        # Use the same timeline as track playback, retaining leading silence and
+        # timestamp gaps. faster-whisper's path decoder discards those timestamps.
+        audio = decode_track(temp_file_path, 0)
         segments, info = model.transcribe(
-            review_audio if review_audio is not None else temp_file_path,
+            audio,
             language=language if language != "auto" else None,
             vad_filter=vad_filter,
             word_timestamps=diarization_enabled or review_enabled,
@@ -581,6 +602,7 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                 "detected_language": info.language,
             }
         )
+        stage_progress(progress_queue, "transcribing", "Transcribing audio", "Recognizing speech...", 0)
 
         full_text: list[str] = []
         full_segments: list[dict] = []
@@ -600,6 +622,8 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                     "start": segment.start,
                     "end": segment.end,
                     "duration": duration,
+                    "progress": min(100.0, max(0.0, segment.end / duration * 100)) if duration > 0 else None,
+                    "progress_stage": "Transcribing audio",
                 }
             )
 
@@ -617,18 +641,15 @@ def transcribe_worker(task_data, progress_queue, result_queue):
         reviews = []
         if review_enabled:
             try:
-                reviews = compare_track(model, review_audio, raw_segments, full_segments,
+                reviews = compare_track(model, audio, raw_segments, full_segments,
                                         task_data, 0, "", info.language, progress_queue, [MAX_SECOND_PASSES])
             except Exception as exc:
                 result["warning"] = " ".join(filter(None, [result.get("warning"), f"Review could not finish: {exc}"]))
-            del review_audio
 
         if diarization_enabled:
             # Whisper has finished; release its memory before loading the second model.
             del model
-            progress_queue.put(
-                {"type": "status", "status": "diarizing", "message": "Recognizing speakers..."}
-            )
+            stage_progress(progress_queue, "diarizing", "Loading speaker model", "Loading the speaker recognition model...")
             try:
                 # pyannote telemetry is opt-out. This application is local-first,
                 # so keep it disabled unless the user explicitly configured the
@@ -637,7 +658,6 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                 os.environ.setdefault("HF_HOME", DIARIZATION_MODELS_DIR)
 
                 import torch
-                from faster_whisper.audio import decode_audio
                 from pyannote.audio import Pipeline
 
                 pipeline = Pipeline.from_pretrained(
@@ -649,15 +669,19 @@ def transcribe_worker(task_data, progress_queue, result_queue):
                     raise RuntimeError(
                         "The diarization model is unavailable. Accept its access conditions on Hugging Face first."
                     )
-                if device == "cuda" and torch.cuda.is_available():
+                speaker_device = "cuda" if device == "cuda" and torch.cuda.is_available() else "cpu"
+                if speaker_device == "cuda":
                     pipeline.to(torch.device("cuda"))
 
-                audio = decode_audio(temp_file_path, sampling_rate=16000)
+                stage_progress(progress_queue, "diarizing", "Preparing speaker audio",
+                               f"Preparing audio for speaker recognition · {speaker_device.upper()}")
                 waveform = torch.from_numpy(audio).unsqueeze(0)
                 diarization_output = pipeline(
                     {"waveform": waveform, "sample_rate": 16000},
+                    hook=DiarizationProgress(progress_queue, speaker_device),
                     **speaker_options(speaker_count),
                 )
+                stage_progress(progress_queue, "diarizing", "Assigning speakers", "Matching speaker labels to the transcript...")
                 annotation = getattr(diarization_output, "exclusive_speaker_diarization", None)
                 if annotation is None:
                     annotation = getattr(diarization_output, "speaker_diarization", diarization_output)
@@ -689,6 +713,8 @@ def transcribe_worker(task_data, progress_queue, result_queue):
 
 
 async def _forward_worker_message(file_id: str, client_id: str, message: dict) -> None:
+    if file_id in _cancelled_tasks:
+        return
     message_type = message.get("type")
     if message_type == "status":
         await send_progress(
@@ -698,7 +724,8 @@ async def _forward_worker_message(file_id: str, client_id: str, message: dict) -
                 "file_id": file_id,
                 "status": message["status"],
                 "message": message["message"],
-                **({"progress": message["progress"]} if "progress" in message else {}),
+                "progress": message.get("progress"),
+                "progress_stage": message.get("progress_stage"),
             },
         )
     elif message_type == "info":
@@ -709,7 +736,7 @@ async def _forward_worker_message(file_id: str, client_id: str, message: dict) -
                 "file_id": file_id,
                 "message": message["message"],
                 "duration": message.get("duration", 0),
-                **{key: message[key] for key in ("speaker", "track", "progress") if key in message},
+                **{key: message[key] for key in ("speaker", "track", "progress", "progress_stage") if key in message},
                 "detected_language": message.get("detected_language"),
             },
         )
@@ -723,7 +750,7 @@ async def _forward_worker_message(file_id: str, client_id: str, message: dict) -
                 "start": message["start"],
                 "end": message["end"],
                 "duration": message.get("duration", 0),
-                **{key: message[key] for key in ("speaker", "track", "progress") if key in message},
+                **{key: message[key] for key in ("speaker", "track", "progress", "progress_stage") if key in message},
             },
         )
 
@@ -753,15 +780,15 @@ async def process_queue():
 
         task = pending_tasks.pop(file_id)
         client_id = task["client_id"]
-        temp_dir = task["temp_dir"]
-        progress_queue = mp.Queue()
-        result_queue = mp.Queue()
-        process = mp.Process(target=transcribe_worker, args=(task, progress_queue, result_queue))
-        active_processes[file_id] = process
+        progress_queue = result_queue = process = None
         result = None
         process_started = False
 
         try:
+            progress_queue = mp.Queue()
+            result_queue = mp.Queue()
+            process = mp.Process(target=transcribe_worker, args=(task, progress_queue, result_queue))
+            active_processes[file_id] = process
             process.start()
             process_started = True
             while True:
@@ -788,7 +815,11 @@ async def process_queue():
 
             await _drain_progress_queue(file_id, client_id, progress_queue)
 
-            if result is None:
+            if file_id in _cancelled_tasks:
+                # Cancellation wins over a result already buffered by the child.
+                # Forgetting can remove its snapshot while this cleanup runs.
+                pass
+            elif result is None:
                 current_status = task_snapshots.get(file_id, {}).get("status")
                 if current_status != "error":
                     await send_progress(
@@ -847,10 +878,13 @@ async def process_queue():
             if active_processes.get(file_id) is process:
                 active_processes.pop(file_id, None)
             for mp_queue in (progress_queue, result_queue):
+                if mp_queue is None:
+                    continue
                 try:
                     mp_queue.close()
                     mp_queue.cancel_join_thread()
                 except Exception:
                     pass
             cleanup_task_source(task)
+            _cancelled_tasks.discard(file_id)
             transcription_queue.task_done()

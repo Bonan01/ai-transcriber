@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-30
+
+### Fixed
+- Keep the saved transcript and listening source when preparation of a replacement recording is cancelled or fails.
+- Reconcile initial live-task snapshots with disk history before exposing recordings. Preserve draft access, active source attachments and cached audio across failed history reads and retries.
+- Accept video uploads with Cyrillic, CJK or emoji filenames while preserving the original display name in saved audio copies.
+- Release playback source references when an audio response is interrupted or cancelled, allowing temporary previews and unused audio copies to be removed normally.
+- Continue processing queued files after an IPC or worker-process creation failure and clean up partially initialized resources.
+- Reserve model downloads before starting their background worker. Recover download progress and server errors after reload or connection loss, prevent deletion during downloads, and display deletion failures.
+- Run packaged HTTP health checks on a reserved, automatically assigned local port so builds can be verified while the desktop app is open.
+
+## [1.1.0] - 2026-12-18
+
+### Fixed
+- Start the packaged HTTP server without console-dependent log formatting. Capture real startup failures in `startup.log` and report a port conflict only when the socket is actually occupied.
+- Include the certificate policy file required by the build interpreter's SSL runtime, and validate TLS context creation in the packaged health check.
+- Preserve unreadable or corrupt transcript history instead of replacing it with an empty list. Back up the previous valid disk history before saving or clearing it.
+- Serialize history saves and clearing, retain pending changes in a local recovery copy, and show save/load failures with an explicit retry action. Reconcile saved edits and live task completion without resetting fresh results.
+- Recover completed WebSocket snapshots with their text, keep removed tasks from returning on reconnect, and prevent repeated Pause clicks from desynchronizing the queue.
+- Keep the previous successful transcript and manual edits after a failed or cancelled retranscription, including reload and delayed upload responses.
+- Keep transcript drafts across recording selection, audio-source changes and reloads. Protect newer transcripts from stale drafts and preserve normal keyboard actions on focused controls.
+- Use the same audio timeline for ordinary recognition, review, speaker analysis and playback, preserving initial silence and timestamp gaps.
+- Prevent buffered worker messages from completing cancelled tasks or restoring forgotten tasks.
+- Fall back to writable local audio storage when the application folder is protected. Make failed metadata publication retryable without overwriting existing audio copies.
+- Require a compatible PyAV version, reject failed Windows instance locks, and verify that the local server belongs to the current process before opening the window.
+
+### Changed
+- Reuse each identical contextual review window once and share decoded audio between recognition, review and speaker analysis. Avoid an extra full-size float audio buffer.
+- Build into fresh versioned directories, validate frontend sources and exported bytes, run regression and packaged runtime checks, and record the Python build environment. Provide an explicit offline mode using installed frontend dependencies.
+- Remove unused frontend icon and drop-zone dependencies.
+- Reuse existing project models for fresh builds under the project `dist`, while preserving existing portable caches and standalone behavior.
+
+## [1.0.7] - 2026-09-26
+
+### Fixed
+- Show progress for the current processing stage instead of retaining speech recognition's 99% during speaker analysis or review. Reset stale percentages on stage changes and reconnection.
+- Report measured speech-analysis and voice-analysis progress from the speaker model, and completed comparisons during review. Display an animated indicator when a stage has no measurable percentage.
+- Keep the queue and transcript progress indicators consistent and show the current speaker-processing device in the status message.
+
 ## [1.0.6] - 2026-09-16
 
 ### Changed

@@ -84,6 +84,14 @@ export function SettingsPanel({
         return found || { ...km, downloaded: false, size_mb: 0 };
       });
       setModels(known);
+      setDownloadErrors(previous => {
+        const recovered = known.filter(model => ['done', 'error'].includes(model.download_status ?? '')
+          && previous[model.id] === 'Download connection was interrupted');
+        if (!recovered.length) return previous;
+        const next = { ...previous };
+        for (const model of recovered) delete next[model.id];
+        return next;
+      });
       setCudaInfo(c);
       setAppVersion(v.version);
     } catch { /* ignore */ }
@@ -94,6 +102,16 @@ export function SettingsPanel({
     const timer = window.setTimeout(() => { void refresh(); }, 0);
     return () => window.clearTimeout(timer);
   }, [isVisible, refresh]);
+
+  // Downloads outlive this page and its SSE connection. Keep observing a
+  // backend-owned attempt after reload or a lost progress connection.
+  const hasActiveDownloads = models.some(model => model.download_status === 'downloading')
+    || Object.values(downloading).some(Boolean);
+  useEffect(() => {
+    if (!isVisible || !hasActiveDownloads) return;
+    const timer = window.setInterval(() => { void refresh(); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [isVisible, hasActiveDownloads, refresh]);
 
   // Cleanup SSE on unmount
   useEffect(() => {
@@ -126,9 +144,16 @@ export function SettingsPanel({
     };
     es.onerror = () => {
       setDownloading(p => ({ ...p, [id]: false }));
+      // The POST was accepted even if the progress stream never connected.
+      // Keep polling until the server confirms completion, including when
+      // the immediate refresh also fails during a temporary interruption.
+      setModels(previous => previous.map(model => model.id === id
+        ? { ...model, download_status: 'downloading', download_progress: 0 }
+        : model));
       setDownloadErrors(p => ({ ...p, [id]: 'Download connection was interrupted' }));
       es.close();
       delete sseRefs.current[id];
+      void refresh();
     };
   };
 
@@ -149,7 +174,11 @@ export function SettingsPanel({
     if (!confirmId) return;
     const id = confirmId;
     setConfirmId(null);
-    try { await api.deleteModel(id); refresh(); } catch { /* ignore */ }
+    setDownloadErrors(p => ({ ...p, [id]: '' }));
+    try { await api.deleteModel(id); await refresh(); }
+    catch (error) {
+      setDownloadErrors(p => ({ ...p, [id]: error instanceof Error ? error.message : 'Could not delete model files.' }));
+    }
   };
 
   const handleInstallCuda = async () => {
@@ -489,11 +518,12 @@ export function SettingsPanel({
           <Section title="Models" collapsible>
             <div className="flex flex-col gap-1">
               {models.map(m => {
-                const isDownloading = downloading[m.id];
-                const pct = downloadProgress[m.id] ?? 0;
-                const downloadError = downloadErrors[m.id];
+                const isDownloading = downloading[m.id] || m.download_status === 'downloading';
+                const pct = downloading[m.id] ? downloadProgress[m.id] ?? 0 : m.download_progress ?? 0;
+                const downloadError = downloadErrors[m.id] || (!isDownloading && m.download_status === 'error'
+                  ? m.download_error || 'Download failed' : '');
                 return (
-                  <div key={m.id} className="flex flex-col py-1.5 border-b border-transparent hover:border-[var(--line-2)] transition-colors px-1 -mx-1 rounded-md hover:bg-[var(--bg-2)]">
+                  <div key={m.id} data-testid={`model-${m.id}`} className="flex flex-col py-1.5 border-b border-transparent hover:border-[var(--line-2)] transition-colors px-1 -mx-1 rounded-md hover:bg-[var(--bg-2)]">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2.5">
                         <div className="w-1.5 h-1.5 rounded-full" style={{background: m.downloaded ? '#10b981' : 'var(--text-mut)'}}/>
@@ -503,17 +533,17 @@ export function SettingsPanel({
                       <div className="flex items-center gap-1">
                         {m.downloaded ? (
                           <>
-                            <button onClick={() => handleDownload(m.id)} disabled={isDownloading} data-tip="Re-download"
+                            <button onClick={() => handleDownload(m.id)} disabled={isDownloading} data-tip="Re-download" aria-label={`Re-download ${m.id}`}
                               className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--text-dim)'}}>
                               {isDownloading ? <span className="spin inline-flex"><Icon name="refresh" size={12}/></span> : <Icon name="refresh" size={12}/>}
                             </button>
-                            <button onClick={() => setConfirmId(m.id)} data-tip="Delete"
+                            <button onClick={() => setConfirmId(m.id)} disabled={isDownloading} data-tip="Delete" aria-label={`Delete ${m.id}`}
                               className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)] hover:text-[var(--danger)]" style={{color:'var(--text-dim)'}}>
                               <Icon name="trash" size={12}/>
                             </button>
                           </>
                         ) : (
-                          <button onClick={() => handleDownload(m.id)} disabled={isDownloading} data-tip="Download"
+                          <button onClick={() => handleDownload(m.id)} disabled={isDownloading} data-tip="Download" aria-label={`Download ${m.id}`}
                             className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-[var(--bg-3)]" style={{color:'var(--accent)'}}>
                             {isDownloading ? <span className="spin inline-flex"><Icon name="refresh" size={12}/></span> : <Icon name="download" size={12}/>}
                           </button>
@@ -523,7 +553,8 @@ export function SettingsPanel({
                     {/* Download progress bar */}
                     {isDownloading && (
                       <div className="mt-1.5 flex items-center gap-2">
-                        <div className="flex-1 h-[3px] rounded-full overflow-hidden" style={{background:'var(--bg-3)'}}>
+                        <div role="progressbar" aria-label={`Downloading ${m.id}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct > 0 ? pct : undefined}
+                          className="flex-1 h-[3px] rounded-full overflow-hidden" style={{background:'var(--bg-3)'}}>
                           {pct > 0 ? (
                             <div className="h-full rounded-full transition-all duration-500" style={{width:`${pct}%`, background:'var(--accent)'}}/>
                           ) : (

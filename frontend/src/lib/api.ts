@@ -140,6 +140,10 @@ export const api = {
     await safeFetch(`${BASE}/cancel/${fileId}`, { method: "POST" });
   },
 
+  forgetTask: async (fileId: string): Promise<void> => {
+    await safeFetch(`${BASE}/tasks/${encodeURIComponent(fileId)}`, { method: "DELETE" });
+  },
+
   pauseQueue: async (): Promise<void> => {
     await safeFetch(`${BASE}/pause`, { method: "POST" });
   },

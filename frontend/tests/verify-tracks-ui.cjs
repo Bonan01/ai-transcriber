@@ -41,6 +41,7 @@ async function main() {
     const nativeSelected = [{ index: 0, speaker: 'Alex' }, { index: 1, speaker: 'Sam' }];
     const nativeTracks = tracks.slice(1).map((track, index) => ({ ...track, index }));
     let records = [], socket, uploads = 0, preparations = 0, replay = null;
+    const forgotten = [];
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': '*', 'access-control-allow-headers': '*' };
     await page.routeWebSocket('ws://127.0.0.1:8000/**', ws => {
       socket = ws;
@@ -91,6 +92,11 @@ async function main() {
           warning: single ? 'Only one audio track found. Transcribed normally without assigning speakers by track.' : undefined,
         } }));
         data = { file_id };
+      } else if (/^\/tasks\/task-\d+$/.test(endpoint) && request.method() === 'DELETE') {
+        const id = endpoint.split('/').at(-1);
+        assert(Number(id.slice(5)) <= uploads, 'only fixture-created tasks can be forgotten');
+        forgotten.push(id);
+        data = { status: 'forgotten' };
       } else throw new Error(`Unexpected API request ${request.method()} ${endpoint}`);
       await route.fulfill({ json: data, headers });
     });
@@ -221,6 +227,7 @@ async function main() {
     await nativeCard.getByRole('button', { name: 'Transcribe again', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.queue-active')?.textContent.includes('Done'));
     assert.equal(uploads, 4);
+    assert(forgotten.includes('task-3'), 'retranscription forgets the previous worker task');
     assert.equal(preparations, uploadsBeforeNative, 'native history replacement must also avoid uploading');
     assert.deepEqual(errors, []);
     console.log('TRACK UI PASS: selection, preview, early progress, merged dialogue, exports, history, single-track fallback, large native files and history replacement, browser size guard.');

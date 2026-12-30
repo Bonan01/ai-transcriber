@@ -2,7 +2,8 @@ fastapi>=0.115.0,<0.116.0
 uvicorn[standard]>=0.34.0,<0.35.0
 python-multipart>=0.0.20
 faster-whisper>=1.1.0,<2.0.0
-av>=11.0.0
+# add_stream_from_template requires PyAV 14; 14.0.1 also fixes MP3 remuxing.
+av>=14.0.1
 numpy>=1.23.0
 websockets>=15.0.0
 werkzeug>=3.1.0,<4.0.0

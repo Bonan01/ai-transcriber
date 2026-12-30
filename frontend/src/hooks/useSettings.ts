@@ -72,7 +72,7 @@ export function useSettings() {
   // Persist settings (excluding hfToken)
   useEffect(() => {
     const s: AppSettings = { modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled, tracksToSpeakers, reviewEnabled, accuracyMode, speakerCount };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); } catch { /* Keep the current session usable when storage is unavailable. */ }
   }, [modelSize, language, temperature, device, computeType, numWorkers, theme, accent, vadFilter, vadThreshold, diarizationEnabled, tracksToSpeakers, reviewEnabled, accuracyMode, speakerCount]);
 
   // Persist HF token in sessionStorage only

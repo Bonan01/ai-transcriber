@@ -11,10 +11,11 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 import os
+import ssl
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs
 
 # Project root (where this .spec file lives)
-ROOT = os.path.abspath('.')
+ROOT = os.path.abspath(SPECPATH)
 
 # ── Collect data files ──────────────────────────────────────────────────────
 
@@ -42,6 +43,14 @@ webview_datas = collect_data_files('webview')
 # pystray/plyer may need some data files
 pystray_datas = collect_data_files('pystray')
 
+# Some build interpreters keep a certificate policy file beside ssl.py. Keep
+# that file at the same relative location in the frozen runtime: SSLContext
+# construction can require it even when urllib opens a plain HTTP URL.
+ssl_runtime_datas = []
+ssl_policy_file = os.path.join(os.path.dirname(ssl.__file__), 'codex-rejected-cas.pem')
+if os.path.isfile(ssl_policy_file):
+    ssl_runtime_datas.append((ssl_policy_file, '.'))
+
 # pyannote discovers parts of its pipeline dynamically, while TorchCodec ships
 # native media libraries as package data. Collect both explicitly for the full
 # desktop build.
@@ -63,6 +72,7 @@ all_datas = (
     + fw_datas
     + webview_datas
     + pystray_datas
+    + ssl_runtime_datas
     + diarization_datas
 )
 

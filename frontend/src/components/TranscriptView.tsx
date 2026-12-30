@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Icon } from "./icons";
 import { QueuedFile, isActiveStatus, Segment } from "@/lib/types";
 import { formatTime } from "@/lib/formatTime";
@@ -10,6 +10,9 @@ import { ReviewPanel } from "./ReviewPanel";
 import type { ReviewChoice } from "@/lib/review";
 import { useMediaPicker } from "@/hooks/useMediaPicker";
 import { useTranscriptResizeAnchor } from "@/hooks/useTranscriptResizeAnchor";
+import { stageLabel, stagePercent } from "@/lib/progress";
+import { StageProgressBar } from "./StageProgressBar";
+import { readTranscriptDraft, writeTranscriptDraft, removeTranscriptDraft, transcriptRevision } from "@/lib/transcriptDrafts";
 
 interface Props {
   file: QueuedFile | undefined;
@@ -55,9 +58,15 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
   const [audioDuration, setAudioDuration] = useState(0);
   const [audioVolume, setAudioVolume] = useState(1);
   const [audioMuted, setAudioMuted] = useState(false);
-  const [editMode, setEditMode] = useState(false);
-  const [draftSegments, setDraftSegments] = useState<Segment[]>([]);
-  const [draftText, setDraftText] = useState("");
+  const [restoredDraft] = useState(() => file ? readTranscriptDraft(file.localId) : undefined);
+  const [editMode, setEditMode] = useState(!!restoredDraft);
+  const [draftSegments, setDraftSegments] = useState<Segment[]>(restoredDraft?.segments ?? []);
+  const [draftText, setDraftText] = useState(restoredDraft?.text ?? "");
+  const [draftBase, setDraftBase] = useState(restoredDraft?.base ?? "");
+  const [draftStorageError, setDraftStorageError] = useState(false);
+  const currentRevision = useMemo(() => transcriptRevision({ resultText: file?.resultText ?? "", segments: file?.segments ?? [] }), [file?.resultText, file?.segments]);
+  const draftConflict = editMode && draftBase !== currentRevision;
+  const wordCount = useMemo(() => file?.resultText.trim().split(/\s+/).filter(Boolean).length ?? 0, [file?.resultText]);
   const showPlayer = audioUrl !== null;
   const exportRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -70,19 +79,30 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
     setSearchQuery("");
     setDraftSegments(file.segments.map(segment => ({ ...segment })));
     setDraftText(file.resultText);
+    setDraftBase(currentRevision);
     setEditMode(true);
   };
 
   const discardEdits = () => {
+    if (file) removeTranscriptDraft(file.localId);
     setDraftSegments([]);
     setDraftText("");
     setEditMode(false);
+    setDraftStorageError(false);
+  };
+
+  const updateDraft = (segments: Segment[], text: string) => {
+    if (!file) return;
+    setDraftStorageError(!writeTranscriptDraft(file.localId, draftBase, segments, text));
+    setDraftSegments(segments);
+    setDraftText(text);
   };
 
   const saveEdits = () => {
-    if (!file) return;
+    if (!file || draftConflict) return;
     const resultText = draftSegments.length > 0 ? segmentsToText(draftSegments) : draftText;
     onSaveEdits(file.localId, resultText, draftSegments);
+    removeTranscriptDraft(file.localId);
     setEditMode(false);
   };
 
@@ -151,8 +171,8 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
   // Player keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (e.defaultPrevented || target?.closest('input, textarea, select, button, a, [contenteditable="true"], [role="dialog"]')) return;
 
       if (!audioRef.current || !showPlayer) return;
 
@@ -254,7 +274,6 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
   const durationStr = file.duration ? formatTime(file.duration) : file.segments.length > 0 ? formatTime(file.segments[file.segments.length - 1].end) : "—:—";
 
   // Stats
-  const wordCount = file.resultText.trim().split(/\s+/).filter(Boolean).length;
   const processingTimeSec = file.processingStartedAt && file.processingEndedAt
     ? Math.round((file.processingEndedAt - file.processingStartedAt) / 1000)
     : null;
@@ -383,8 +402,9 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
                   </button>
                   <button
                     onClick={saveEdits}
+                    disabled={draftConflict}
                     tabIndex={hasUnsavedChanges ? 0 : -1}
-                    className="h-9 px-3.5 rounded-lg text-[13px] font-medium flex items-center gap-2 transition hover:brightness-110"
+                    className="h-9 px-3.5 rounded-lg text-[13px] font-medium flex items-center gap-2 transition hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed"
                     style={{background:'var(--accent)', color:'#fff'}}
                   >
                     <Icon name="check" size={13}/>
@@ -492,10 +512,12 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
 
       {/* Progress bar */}
       {isActive && (
-        <div className="w-full h-1 shrink-0 overflow-hidden" style={{background:'var(--bg-3)'}}>
-          <div className="h-full relative stripes" style={{width: '100%', background:'var(--accent)'}}>
-            <div className="absolute inset-0 shimmer"></div>
+        <div className="w-full shrink-0">
+          <div className="px-8 py-1 text-[11px] flex items-center justify-between gap-2" style={{color:'var(--text-mut)'}}>
+            <span>Current stage · {stageLabel(file)}</span>
+            {stagePercent(file) !== null && <span className="mono">{stagePercent(file)}%</span>}
           </div>
+          <StageProgressBar label={stageLabel(file)} percent={stagePercent(file)} />
         </div>
       )}
 
@@ -535,6 +557,11 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
 
       {audioLoading && useTrackAudio && <div role="status" className="px-8 py-1 text-[12px]" style={{color:'var(--text-mut)'}}>Preparing track audio...</div>}
       {audioError && <div role="alert" className="px-8 py-1 text-[12px]" style={{color:'var(--danger)'}}>Audio playback unavailable. Choose the original source again if this recording was restored from history.</div>}
+      {editMode && <div role={draftConflict || draftStorageError ? "alert" : "status"} className="px-8 py-2 border-b border-[var(--line)] text-xs shrink-0" style={{color: draftConflict || draftStorageError ? 'var(--danger)' : 'var(--text-mut)'}}>
+        {draftConflict ? <>The transcript changed since this draft was started. Copy your edits or <button className="underline" onClick={discardEdits}>discard the old draft</button> before editing the current version.</>
+          : draftStorageError ? "Draft kept for this session. Local recovery is unavailable; save your edits before closing the app."
+          : "Draft kept when switching recordings. Save to apply your edits, or Cancel to discard them."}
+      </div>}
 
       {file.status === 'done' && (!audioUrl || audioError) && <div className="px-8 py-2 border-b border-[var(--line)] text-sm shrink-0">
         <button disabled={attaching || sourcePicker.opening} className="rounded-lg border border-[var(--line)] px-3 py-1.5 hover:bg-[var(--bg-3)]" onClick={() => sourcePicker.open(() => sourceInput.current?.click())}>{attaching ? 'Attaching recording…' : 'Attach recording to listen'}</button>
@@ -570,8 +597,8 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
                   <div key={i} className="transcript-segment fade-up" style={{animationDelay: (Math.min(i, 20) * 40) + 'ms', opacity: isDimmed ? 0.25 : 1, transition: 'opacity .2s'}}>
                     <SpeakerBlock
                       block={b}
-                      onChange={(text) => setDraftSegments(previous => previous.map((segment, index) => index === i ? { ...segment, text } : segment))}
-                      onRenameSpeaker={(oldName, newName) => setDraftSegments(previous => previous.map(segment => segment.speaker === oldName ? { ...segment, speaker: newName } : segment))}
+                      onChange={(text) => updateDraft(draftSegments.map((segment, index) => index === i ? { ...segment, text } : segment), draftText)}
+                      onRenameSpeaker={(oldName, newName) => updateDraft(draftSegments.map(segment => segment.speaker === oldName ? { ...segment, speaker: newName } : segment), draftText)}
                       onSeek={seekTo}
                       editMode={editMode && !isActive}
                       searchQuery={searchLower}
@@ -588,7 +615,7 @@ export function TranscriptView({ file, onSaveEdits, onChooseReview, onAttachSour
           ) : (
             <textarea
               value={editMode ? draftText : file.resultText}
-              onChange={e => setDraftText(e.target.value)}
+              onChange={e => updateDraft(draftSegments, e.target.value)}
               placeholder={
                 isActive
                   ? "Transcription will appear here..."

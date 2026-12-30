@@ -5,6 +5,7 @@ Updates version in all canonical locations:
   - pyproject.toml        (primary source of truth)
   - backend/version.py    (_FALLBACK_VERSION for frozen builds)
   - frontend/package.json
+  - frontend/package-lock.json
 
 Usage:
     python scripts/bump_version.py patch        # 1.0.0 → 1.0.1
@@ -30,6 +31,7 @@ PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 PYPROJECT_TOML = os.path.join(PROJECT_ROOT, "pyproject.toml")
 VERSION_PY = os.path.join(PROJECT_ROOT, "backend", "version.py")
 PACKAGE_JSON = os.path.join(PROJECT_ROOT, "frontend", "package.json")
+PACKAGE_LOCK_JSON = os.path.join(PROJECT_ROOT, "frontend", "package-lock.json")
 
 SEMVER_RE = re.compile(
     r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
@@ -117,20 +119,45 @@ def update_package_json(new_version: str) -> None:
         f.write("\n")
 
     print(f"  [OK] frontend/package.json -> {new_version}")
+    if os.path.isfile(PACKAGE_LOCK_JSON):
+        with open(PACKAGE_LOCK_JSON, "r", encoding="utf-8") as f:
+            lock = json.load(f)
+        lock["version"] = new_version
+        if "" in lock.get("packages", {}):
+            lock["packages"][""]["version"] = new_version
+        with open(PACKAGE_LOCK_JSON, "w", encoding="utf-8") as f:
+            json.dump(lock, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"  [OK] frontend/package-lock.json -> {new_version}")
+
+
+def ensure_tag_available(new_version: str) -> None:
+    """Check before editing files so an existing release tag cannot leave a half-bump."""
+    result = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/tags/v{new_version}"],
+        cwd=PROJECT_ROOT, capture_output=True, timeout=30,
+    )
+    if result.returncode == 0:
+        raise ValueError(f"Tag v{new_version} already exists. Choose another release version, or use --no-git to update source files only.")
+    if result.returncode != 1:
+        raise RuntimeError("Could not check existing Git release tags. No version files were changed.")
 
 
 def git_commit_and_tag(new_version: str) -> None:
     """Create a git commit and tag for the new version."""
     tag = f"v{new_version}"
+    files = [PYPROJECT_TOML, VERSION_PY, PACKAGE_JSON]
+    if os.path.isfile(PACKAGE_LOCK_JSON):
+        files.append(PACKAGE_LOCK_JSON)
 
     subprocess.run(
-        ["git", "add", PYPROJECT_TOML, VERSION_PY, PACKAGE_JSON],
+        ["git", "add", *files],
         cwd=PROJECT_ROOT,
         check=True,
         timeout=30,
     )
     subprocess.run(
-        ["git", "commit", "-m", f"chore: bump version to {new_version}"],
+        ["git", "commit", "--only", "-m", f"chore: bump version to {new_version}", "--", *files],
         cwd=PROJECT_ROOT,
         check=True,
         timeout=30,
@@ -173,6 +200,9 @@ def main() -> None:
         print(f"Unknown action: {action}")
         print("Use: patch | minor | major | set X.Y.Z | current")
         sys.exit(1)
+
+    if not no_git:
+        ensure_tag_available(new_version)
 
     print(f"\nBumping version: {current} -> {new_version}\n")
 

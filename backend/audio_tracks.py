@@ -88,7 +88,9 @@ def track_pcm(path: str, track_index: int):
 
 def decode_track(path: str, track_index: int) -> np.ndarray:
     pcm = b"".join(track_pcm(path, track_index))
-    return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    audio /= 32768.0
+    return audio
 
 
 def write_track_preview(path: str, track_index: int, target: str) -> None:

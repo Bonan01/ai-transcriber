@@ -12,7 +12,6 @@ import av
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
 from werkzeug.utils import secure_filename
 
 from backend.audio_tracks import ALLOWED_EXTENSIONS, probe_audio, write_track_preview
@@ -26,6 +25,22 @@ audio_store = AudioStore()
 preparations: dict[str, dict] = {}
 preparation_tasks: set[asyncio.Task] = set()
 _preparation_gate = None
+
+
+class _SourceFileResponse(FileResponse):
+    """Keep the source leased until playback finishes, including disconnects."""
+
+    def __init__(self, path: str, media_id: str):
+        super().__init__(path, media_type="audio/wav")
+        self._source_media_id: str | None = media_id
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            media_id, self._source_media_id = self._source_media_id, None
+            if media_id is not None:
+                release_source(media_id)
 
 
 def _register(path, filename, tracks, **details):
@@ -84,7 +99,8 @@ async def _prepare_job(job):
 
     try:
         async with _preparation_gate:
-            record = await asyncio.to_thread(audio_store.prepare, job["_path"], job["_cancel"], update)
+            options = {"display_filename": job["filename"]} if job.get("_upload_dir") else {}
+            record = await asyncio.to_thread(audio_store.prepare, job["_path"], job["_cancel"], update, **options)
             if job["_cancel"].is_set():
                 raise ImportCancelled()
             job.update(_from_record(record))
@@ -242,8 +258,9 @@ async def prepare_media(file: UploadFile = File(...)):
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, "File type not allowed")
     directory = tempfile.mkdtemp(prefix="transcriber_source_")
-    filename = secure_filename(file.filename or "") or f"recording{extension}"
-    path = os.path.join(directory, filename)
+    filename = os.path.basename(file.filename or "") or f"recording{extension}"
+    stem = secure_filename(os.path.splitext(filename)[0]) or "recording"
+    path = os.path.join(directory, stem + extension)
     try:
         total = 0
         with open(path, "wb") as output:
@@ -263,7 +280,9 @@ async def prepare_media(file: UploadFile = File(...)):
             selection = (await begin_local_files([path]))[0]
             if "error" in selection:
                 raise HTTPException(400, selection["error"])
-            preparations[selection["preparation_id"]]["_upload_dir"] = directory
+            job = preparations[selection["preparation_id"]]
+            job.update(filename=filename, _upload_dir=directory)
+            selection["filename"] = filename
             return selection
         try:
             tracks = await asyncio.to_thread(probe_audio, path)
@@ -311,10 +330,7 @@ async def preview_audio(media_id: str, track_index: int):
         if render is not None:
             await asyncio.shield(render)
 
-        async def finish_response():
-            release_source(media_id)
-
-        return FileResponse(target, media_type="audio/wav", background=BackgroundTask(finish_response))
+        return _SourceFileResponse(target, media_id)
     except BaseException:
         release_source(media_id)
         raise

@@ -144,8 +144,11 @@ class MultitrackTests(unittest.TestCase):
             self.assertEqual([item["track"] for item in outcome["result"]["segments"]], [2, 1])
             self.assertGreater(outcome["result"]["segments"][0]["end"], outcome["result"]["segments"][1]["start"])
             messages = list(progress.queue)
-            percentages = [item["progress"] for item in messages if "progress" in item]
+            percentages = [item["progress"] for item in messages if isinstance(item.get("progress"), (int, float))]
             self.assertEqual(percentages, sorted(percentages))
+            reads = [item for item in messages if item.get("progress_stage") == "Reading audio track"]
+            self.assertEqual(len(reads), 2)
+            self.assertTrue(all(item["progress"] is None for item in reads))
             self.assertTrue(all("track" in item for item in messages if item["type"] == "progress"))
 
     def test_partial_failure_and_silent_track_retain_successful_speech(self):

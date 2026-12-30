@@ -8,11 +8,13 @@ from pathlib import Path
 import shutil
 import threading
 import time
+import uuid
+from contextlib import suppress
 
 import av
 
 from backend.audio_tracks import _origin, probe_audio
-from backend.config import APP_BASE_DIR
+from backend.config import APP_BASE_DIR, LOCAL_STATE_DIR, _is_writable_dir
 
 
 class ImportCancelled(Exception):
@@ -25,10 +27,17 @@ def storage_directory() -> Path:
         return Path(override).resolve()
     base = Path(APP_BASE_DIR).resolve()
     # Development releases share the project's audio folder across version folders.
+    portable = base / "audio-only"
     for candidate in (base, *base.parents):
         if (candidate / "pyproject.toml").is_file() and (candidate / "app.py").is_file():
-            return candidate / "audio-only"
-    return base / "audio-only"
+            portable = candidate / "audio-only"
+            break
+    if _is_writable_dir(str(portable)):
+        return portable
+    fallback = Path(LOCAL_STATE_DIR) / "audio-only"
+    if not _is_writable_dir(str(fallback)):
+        raise OSError("Cannot write to the audio storage folder. Choose a writable AITRANSCRIBER_AUDIO_DIR.")
+    return fallback
 
 
 def fingerprint(path: Path) -> dict:
@@ -101,8 +110,31 @@ class AudioStore:
         path.unlink()
         self._record_path(key).unlink(missing_ok=True)
 
-    def prepare(self, source_path, cancel, progress):
+    def _save_record(self, key, record):
+        """Publish complete metadata, leaving no temporary file on a write failure."""
+        record_path = self._record_path(key)
+        temporary = self.records / f"{key}.{uuid.uuid4().hex}.tmp"
+        content = json.dumps(record, ensure_ascii=False)
+        try:
+            temporary.write_text(content, encoding="utf-8")
+            os.replace(temporary, record_path)
+        finally:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+        return record_path, content
+
+    @staticmethod
+    def _rollback_record(path, content):
+        # Another successful attempt or an external edit must never be removed.
+        try:
+            if path.read_text(encoding="utf-8") == content:
+                path.unlink()
+        except OSError:
+            pass
+
+    def prepare(self, source_path, cancel, progress, *, display_filename=None):
         source = Path(source_path).resolve()
+        filename = display_filename or source.name
         before = fingerprint(source)
         key = cache_key(before)
         _check_cancel(cancel)
@@ -124,30 +156,49 @@ class AudioStore:
             mp4 = source.suffix.lower() in {".mp4", ".m4a", ".mov"} and all(c in {"aac", "alac", "mp3"} for c in codecs)
             suffix = ".m4a" if mp4 else ".mka"
             target = self.root / f"{source.stem[:120]}-audio-{key[:12]}{suffix}"
-            partial = target.with_name(target.name + ".partial")
+            partial = target.with_name(f"{target.name}.{uuid.uuid4().hex}.partial")
             if target.exists():
-                raise ValueError("An audio copy with this name already exists and has been modified. Move or rename it first.")
+                raise ValueError(f"An untracked or modified audio copy already exists: {target}. It was kept unchanged; move or rename it before retrying.")
+            published_record = None
             try:
                 self._extract(source, partial, mp4, origin, duration, cancel, progress)
                 _check_cancel(cancel)
                 if fingerprint(source) != before:
                     raise ValueError("The source file changed during preparation. Wait for the recording to finish.")
-                os.replace(partial, target)
+                copied = fingerprint(partial)
+                copied["path"] = str(target.resolve())
+                record = {"cache_id": key, "filename": filename, "source_size": before["size"],
+                          "source": before, "audio_path": str(target), "audio_size": copied["size"],
+                          "audio_fingerprint": copied, "tracks": probe_audio(str(partial)),
+                          "managed": True, "duration": duration, "created_at": time.time()}
+                # A failed metadata write must not strand a published audio copy.
+                # load() rejects this record until the complete audio is renamed.
+                published_record = self._save_record(key, record)
+                _check_cancel(cancel)
+                # On Windows rename refuses an existing destination, preserving
+                # files created by the user while extraction was running.
+                if os.name == "nt":
+                    partial.rename(target)
+                else:
+                    os.link(partial, target)
+                    with suppress(OSError):
+                        partial.unlink()
             except BaseException:
-                partial.unlink(missing_ok=True)
+                if published_record is not None:
+                    self._rollback_record(*published_record)
+                with suppress(OSError):
+                    partial.unlink(missing_ok=True)
                 raise
+            return {**record, "reused": False}
         else:
             target = source
         if not has_video:
             _check_cancel(cancel)
-        record = {"cache_id": key, "filename": source.name, "source_size": before["size"],
+        record = {"cache_id": key, "filename": filename, "source_size": before["size"],
                   "source": before, "audio_path": str(target), "audio_size": target.stat().st_size,
                   "audio_fingerprint": fingerprint(target), "tracks": probe_audio(str(target)),
                   "managed": has_video, "duration": duration, "created_at": time.time()}
-        record_path = self._record_path(key)
-        temporary = record_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporary, record_path)
+        self._save_record(key, record)
         return {**record, "reused": False}
 
     def _extract(self, source, partial, mp4, origin, duration, cancel, progress):

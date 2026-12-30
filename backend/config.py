@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+import re
 import sys
 import tempfile
 import uuid
@@ -49,16 +51,62 @@ def _local_app_data_dir() -> str:
     raise RuntimeError("AI Transcriber could not find a writable application data directory")
 
 
+def _has_model_data(directory: Path) -> bool:
+    """Keep an existing portable cache, including unfinished downloads."""
+    try:
+        if not directory.exists():
+            return False
+        if not directory.is_dir():
+            return True
+        for entry in directory.iterdir():
+            if entry.name == "CACHEDIR.TAG":
+                continue
+            if entry.name == ".locks" and entry.is_dir() and not any(entry.iterdir()):
+                continue
+            return True
+        return False
+    except OSError:
+        # An unreadable existing cache must not silently select another cache.
+        return True
+
+
+def _project_models_dir(base: Path) -> Path | None:
+    """Share models only with builds physically inside this source project's dist."""
+    for project in base.parents:
+        try:
+            base.relative_to(project / "dist")
+        except ValueError:
+            continue
+        if not ((project / "app.py").is_file() and (project / "backend" / "config.py").is_file()
+                and (project / "models").is_dir()):
+            continue
+        try:
+            metadata = (project / "pyproject.toml").read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        section = re.search(r"(?ms)^\[project\]\s*(.*?)(?=^\[|\Z)", metadata)
+        if section and re.search(r'''(?m)^name\s*=\s*(["'])AiTranscriber\1\s*(?:#.*)?$''', section.group(1)):
+            return project / "models"
+    return None
+
+
+def _select_models_dir(base_dir: str, local_state_dir: str) -> str:
+    base = Path(base_dir).resolve()
+    portable = base / "models"
+    if not _has_model_data(portable):
+        shared = _project_models_dir(base)
+        if shared is not None and _is_writable_dir(str(shared)):
+            return str(shared)
+    if _is_writable_dir(str(portable)):
+        return str(portable)
+    return os.path.join(local_state_dir, "models")
+
+
 LOCAL_STATE_DIR = _local_app_data_dir()
 
-# Prefer portable models next to the executable, but fall back to LocalAppData
-# when the app is launched from a protected directory such as Program Files.
-_portable_models_dir = os.path.join(APP_BASE_DIR, "models")
-MODELS_DIR = (
-    _portable_models_dir
-    if _is_writable_dir(_portable_models_dir)
-    else os.path.join(LOCAL_STATE_DIR, "models")
-)
+# Project builds can share the existing source cache. Standalone installations
+# retain portable storage and the LocalAppData fallback for protected folders.
+MODELS_DIR = _select_models_dir(APP_BASE_DIR, LOCAL_STATE_DIR)
 os.makedirs(MODELS_DIR, exist_ok=True)
 
 HISTORY_FILE = os.path.join(LOCAL_STATE_DIR, "transcripts.json")

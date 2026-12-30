@@ -48,6 +48,14 @@ sections are not a guarantee of accuracy. Old transcripts require a new run to
 generate comparisons. **Attach recording to listen** restores playback from
 history without rerunning recognition.
 
+Transcript drafts survive switching recordings and reloading the app. **Save**
+applies the draft; **Cancel** discards it. A draft for an older transcript cannot
+overwrite a newer result. History save/load failures show a Retry action, pending
+edits have a local recovery copy, and the previous valid disk history is backed
+up as `transcripts.json.bak`. Conflicting saved versions are kept separately.
+If retranscription fails or is cancelled, the previous successful transcript and
+its manual edits remain available for editing and export.
+
 ---
 
 ## Quick Start
@@ -197,6 +205,9 @@ an isolated mocked API. `python scripts/check_multitrack.py` exercises the actua
 worker offline with the cached Small model and speech excerpts bundled with
 pyannote; results go under `build/diagnostics/multitrack`. A packaged executable
 can check its audio libraries and timeline decoder with `--health-check-tracks`.
+Combine it with `--health-check-server` to start the actual HTTP server, verify
+its instance identity and frontend page, then shut it down without opening a window.
+Startup failures are recorded in `%LOCALAPPDATA%\AiTranscriber\startup.log`.
 
 ### Building for Production
 
@@ -207,20 +218,37 @@ backend\venv\Scripts\python -m pip install -r requirements-build.txt
 ```
 
 ```powershell
-# Option A — Full build (frontend + exe)
+# Full build: clean frontend install, checks, frontend export and desktop runtime
 .\MakeBuild.bat
 
-# Option B — Exe only (assumes frontend is already built)
+# The same pipeline directly from PowerShell
 .\scripts\build.ps1
+
+# Offline: verify installed dependency versions against the lock, then run all checks
+.\scripts\build.ps1 -UseInstalledFrontendDependencies
+
+# Reuse an export only if source and output hashes match a previously verified build
+.\scripts\build.ps1 -ReuseVerifiedFrontend
 ```
 
-Output: `dist/AiTranscriber/AiTranscriber_vX.Y.Z.exe`
+Each build creates a new folder:
+`dist/build-vX.Y.Z-<timestamp>-<id>/AiTranscriber/AiTranscriber_vX.Y.Z.exe`.
+Existing releases, downloaded models and recordings are preserved. The pipeline
+runs frontend lint, TypeScript, unit tests and a fresh static export, then backend
+tests and packaged audio and HTTP startup health checks. It records the installed Python
+packages and verified frontend hashes next to the runtime. Add
+`-CreateDesktopShortcut` to create a shortcut explicitly.
+
+New builds inside this source project's `dist` folder reuse the project `models`
+cache, unless they already contain their own model data. Downloading or deleting
+a model then affects that shared cache. Standalone copies outside the project
+keep their own portable cache, with a LocalAppData fallback when needed.
 
 To create a smaller download without removing CPU, CUDA or speaker recognition,
 install [7-Zip](https://www.7-zip.org/) and package the built application:
 
 ```powershell
-backend\venv\Scripts\python scripts\package_release.py --source dist\AiTranscriber --output dist\releases\AiTranscriber_vX.Y.Z.7z
+backend\venv\Scripts\python scripts\package_release.py --source "dist\build-vX.Y.Z-<timestamp>-<id>\AiTranscriber" --output dist\releases\AiTranscriber_vX.Y.Z.7z
 ```
 
 Use a `.zip` output extension for a compatible ZIP alternative. The `.7z` archive
@@ -232,7 +260,7 @@ The packager includes only the executable and `_internal`. Adjacent models,
 recordings, history and other user data are excluded. It refuses links inside
 the runtime and existing output files, checks archive integrity, and writes a
 SHA-256 manifest next to the archive. Run the extracted executable with
-`--health-check-tracks` and `--health-check-diarization` before distributing it;
+`--health-check-tracks --health-check-server` and `--health-check-diarization` before distributing it;
 the latter requires the already downloaded speaker model cache.
 
 ---

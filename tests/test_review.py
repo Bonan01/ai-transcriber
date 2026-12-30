@@ -2,7 +2,7 @@ import copy
 import queue
 import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -73,10 +73,54 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result[0]['alternative'], [])
         self.assertEqual(result[0]['comparison'], 'unavailable')
 
+    def test_progress_counts_only_eligible_budgeted_comparisons_including_failures(self):
+        audio = np.ones(300 * 16000, dtype=np.float32)
+        plans = [dict(start=0, end=150, reasons=[]), dict(start=170, end=171, reasons=[]),
+                 dict(start=200, end=201, reasons=[]), dict(start=240, end=241, reasons=[])]
+        for limit, expected in [(0, []), (1, [0, 100]), (2, [0, 50, 50, 100])]:
+            events = queue.Queue()
+            model = Mock()
+            model.transcribe.side_effect = [RuntimeError('test failure'), (iter([]), NS())]
+            with patch('backend.review.plan_reviews', return_value=plans):
+                reviews = compare_track(model, audio, [], [], {}, 0, '', 'en', events, [limit])
+            messages = list(events.queue)
+            self.assertIsNone(messages[0]['progress'])
+            measured = [m for m in messages if m['progress'] is not None]
+            self.assertEqual([m['progress'] for m in measured], expected)
+            self.assertEqual(model.transcribe.call_count, limit)
+            self.assertEqual(len(reviews), len(plans))
+            if measured:
+                self.assertIn(f'{limit}/{limit}', measured[-1]['message'])
+
     def test_reviews_follow_dialogue_time_across_tracks(self):
         segments = [dict(start=20, end=21, text='A', speaker='A', track=0), dict(start=0, end=1, text='B', speaker='B', track=1)]
         reviews = [dict(id=str(i), start=s['start'], end=s['end'], track=s['track'], alternative=[]) for i, s in enumerate(segments)]
         self.assertEqual([r['track'] for r in attach_reviews(segments, reviews)], [1, 0])
+
+    def test_identical_context_windows_are_recognized_once_with_separate_proposals(self):
+        audio = np.ones(40 * 16000, dtype=np.float32)
+        plans = [dict(start=t, end=t + 1, reasons=['low_confidence']) for t in (2, 10, 30)]
+        model = Mock()
+        model.transcribe.return_value = (iter([raw(t, t + 1, text=f' Word{t}.') for t in (2, 10, 30)]), NS())
+        budget, events = [1], queue.Queue()
+        with patch('backend.review.plan_reviews', return_value=plans):
+            reviews = compare_track(model, audio, [], [], {}, 0, 'A', 'en', events, budget)
+        self.assertEqual(model.transcribe.call_count, 1)
+        self.assertEqual(budget, [0])
+        self.assertEqual([r['alternative'][0]['text'] for r in reviews], ['Word2.', 'Word10.', 'Word30.'])
+        self.assertEqual([r['alternative'][0]['start'] for r in reviews], [2, 10, 30])
+        self.assertEqual([e['progress'] for e in list(events.queue) if e['progress'] is not None], [0, 100])
+
+    def test_identical_failed_windows_do_not_repeat_inference(self):
+        model = Mock()
+        model.transcribe.side_effect = RuntimeError('Shared failure')
+        plans = [dict(start=t, end=t + 1, reasons=[]) for t in (2, 10)]
+        budget = [20]
+        with patch('backend.review.plan_reviews', return_value=plans):
+            reviews = compare_track(model, np.ones(40 * 16000), [], [], {}, 0, '', 'en', queue.Queue(), budget)
+        self.assertEqual(model.transcribe.call_count, 1)
+        self.assertEqual(budget, [19])
+        self.assertTrue(all('Shared failure' in review['notice'] for review in reviews))
 
 
 if __name__ == '__main__':

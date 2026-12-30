@@ -12,6 +12,7 @@ import uuid
 import numpy as np
 
 from backend.audio_tracks import SAMPLE_RATE
+from backend.progress import stage_progress
 from backend.turns import speaker_turns, timed_units
 
 MAX_SECOND_PASSES = 20
@@ -100,54 +101,81 @@ def _offset(segment, offset):
     )
 
 
+def _review_window(plan, duration):
+    start, end = plan["start"], plan["end"]
+    padding = max(CONTEXT_PADDING, (MIN_CONTEXT_SECONDS - (end - start)) / 2)
+    listen_start, listen_end = max(0.0, start - padding), min(duration, end + padding)
+    if listen_end - listen_start < MIN_CONTEXT_SECONDS:
+        listen_start = max(0, min(listen_start, listen_end - MIN_CONTEXT_SECONDS))
+        listen_end = min(duration, max(listen_end, listen_start + MIN_CONTEXT_SECONDS))
+    return listen_start, listen_end
+
+
 def compare_track(model, audio, raw_segments, baseline, task, track, speaker, language, progress_queue, budget):
     """Retry bounded windows with surrounding speech, retaining the original."""
+    stage_progress(progress_queue, "reviewing", "Finding uncertain sections", f"Finding uncertain sections in Track {track + 1}...")
     plans = plan_reviews(raw_segments, baseline, audio)
     duration = len(audio) / SAMPLE_RATE
+    windows = [_review_window(plan, duration) for plan in plans]
+    window_keys = [(int(start * SAMPLE_RATE), int(end * SAMPLE_RATE)) for start, end in windows]
+    total = min(max(0, budget[0]), len({key for key, (start, end) in zip(window_keys, windows)
+                                      if end - start <= MAX_CONTEXT_SECONDS}))
+    completed = 0
     reviews = []
-    for ordinal, plan in enumerate(plans):
+    comparisons = {}
+    for plan, (listen_start, listen_end), key in zip(plans, windows, window_keys):
         review = {**plan, "id": uuid.uuid4().hex, "track": track, "speaker": speaker,
                   "status": "pending", "alternative": [], "comparison": "unavailable"}
         start, end = plan["start"], plan["end"]
-        padding = max(CONTEXT_PADDING, (MIN_CONTEXT_SECONDS - (end - start)) / 2)
-        listen_start, listen_end = max(0.0, start - padding), min(duration, end + padding)
-        if listen_end - listen_start < MIN_CONTEXT_SECONDS:
-            listen_start = max(0, min(listen_start, listen_end - MIN_CONTEXT_SECONDS))
-            listen_end = min(duration, max(listen_end, listen_start + MIN_CONTEXT_SECONDS))
         review.update(listen_start=listen_start, listen_end=listen_end)
         reviews.append(review)
-        if budget[0] <= 0 or listen_end - listen_start > MAX_CONTEXT_SECONDS:
+        if listen_end - listen_start > MAX_CONTEXT_SECONDS or (key not in comparisons and budget[0] <= 0):
             review["notice"] = "This section is marked for listening; no second version was generated."
             continue
-        budget[0] -= 1
-        progress_queue.put({"type": "status", "status": "reviewing",
-                            "message": f"Checking Track {track + 1}: section {ordinal + 1}/{len(plans)}"})
+        if key not in comparisons:
+            budget[0] -= 1
+            stage_progress(progress_queue, "reviewing", "Checking uncertain sections",
+                           f"Checking Track {track + 1}: comparison {completed + 1}/{total}", completed / total * 100)
+            try:
+                offset = key[0] / SAMPLE_RATE
+                clip = audio[key[0]:key[1]]
+                # Several flagged phrases can share the exact same contextual
+                # clip. Recognize it once, then scope the words per proposal.
+                options = {"temperature": (0.0, .2, .4), "beam_size": 8, "patience": 1.2,
+                           "condition_on_previous_text": False}
+                if task.get("hotwords"):
+                    options["hotwords"] = task["hotwords"]
+                iterator, _ = model.transcribe(
+                    clip, language=language if language != "auto" else None,
+                    vad_filter=task.get("vad_filter", True), word_timestamps=True,
+                    **({"vad_parameters": {"threshold": .5}} if task.get("vad_filter", True) else {}), **options,
+                )
+                units = []
+                for segment in iterator:
+                    shifted = _offset(segment, offset)
+                    aligned, accurate = timed_units(shifted, speaker, track, duration)
+                    if shifted.text.strip() and not accurate:
+                        raise ValueError("The second version has incomplete word timing.")
+                    units.extend(aligned)
+                comparisons[key] = {"units": units}
+            except Exception as exc:
+                comparisons[key] = {"error": f"The second pass could not finish: {str(exc)[:200]}"}
+            finally:
+                completed += 1
+                stage_progress(progress_queue, "reviewing", "Checking uncertain sections",
+                               f"Checked Track {track + 1}: {completed}/{total} comparisons", completed / total * 100)
+        comparison = comparisons[key]
+        if "error" in comparison:
+            review["notice"] = comparison["error"]
+            continue
         try:
-            offset = int(listen_start * SAMPLE_RATE) / SAMPLE_RATE
-            clip = audio[int(offset * SAMPLE_RATE):int(listen_end * SAMPLE_RATE)]
-            # A fresh context and guarded decoding provide another hypothesis.
-            # It is not considered correct merely because it comes second.
-            options = {"temperature": (0.0, .2, .4), "beam_size": 8, "patience": 1.2,
-                       "condition_on_previous_text": False}
-            if task.get("hotwords"):
-                options["hotwords"] = task["hotwords"]
-            iterator, _ = model.transcribe(
-                clip, language=language if language != "auto" else None,
-                vad_filter=task.get("vad_filter", True), word_timestamps=True,
-                **({"vad_parameters": {"threshold": .5}} if task.get("vad_filter", True) else {}), **options,
-            )
             alternative_units = []
-            for segment in iterator:
-                shifted = _offset(segment, offset)
-                aligned, accurate = timed_units(shifted, speaker, track, duration)
-                if shifted.text.strip() and not accurate:
-                    raise ValueError("The second version has incomplete word timing.")
-                for unit in aligned:
-                    midpoint = (unit["start"] + unit["end"]) / 2
-                    if start - .1 <= midpoint <= end + .1:
-                        if unit["start"] < offset - .1 or unit["end"] > listen_end + .1:
-                            raise ValueError("The second version has invalid word timing.")
-                        alternative_units.append(unit)
+            for unit in comparison["units"]:
+                midpoint = (unit["start"] + unit["end"]) / 2
+                if start - .1 <= midpoint <= end + .1:
+                    if unit["start"] < key[0] / SAMPLE_RATE - .1 or unit["end"] > listen_end + .1:
+                        raise ValueError("The second version has invalid word timing.")
+                    alternative_units.append(unit)
             alternative = speaker_turns(alternative_units)
             if not alternative:
                 review["notice"] = "The second pass found no usable text. Listen before changing the original."

@@ -62,6 +62,7 @@ async def list_models():
             "size_mb": round(size_mb, 1) if size_mb > 0 else 0,
             "download_progress": dl["progress"] if dl else None,
             "download_status": dl["status"] if dl else None,
+            "download_error": dl.get("msg") if dl and dl["status"] == "error" else None,
         })
     return results
 
@@ -71,8 +72,6 @@ def _do_download(model_id: str):
     stop_polling = threading.Event()
     poller: threading.Thread | None = None
     try:
-        _download_state[model_id] = {"progress": 0, "status": "downloading", "msg": "Starting download..."}
-
         from faster_whisper import download_model
         import huggingface_hub
 
@@ -129,9 +128,16 @@ async def download_model_endpoint(model_id: str):
     if state.get("status") == "downloading":
         return {"status": "already_downloading"}
 
-    # Start download in background thread (non-blocking)
-    thread = threading.Thread(target=_do_download, args=(model_id,), daemon=True)
-    thread.start()
+    # Reserve the attempt before yielding control to the thread. A second
+    # request (or its SSE stream) must not see an idle/previous terminal state
+    # while the new worker is still waiting to be scheduled.
+    _download_state[model_id] = {"progress": 0, "status": "downloading", "msg": "Starting download..."}
+    try:
+        thread = threading.Thread(target=_do_download, args=(model_id,), daemon=True)
+        thread.start()
+    except Exception as exc:
+        _download_state[model_id] = {"progress": 0, "status": "error", "msg": "Could not start the model download. Try again."}
+        raise HTTPException(500, _download_state[model_id]["msg"]) from exc
 
     return {"status": "started"}
 

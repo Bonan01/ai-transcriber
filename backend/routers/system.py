@@ -2,12 +2,14 @@ import sys
 import asyncio
 import importlib.util
 import threading
+import uuid
 from fastapi import APIRouter, HTTPException, Form
 from fastapi.responses import JSONResponse
 from backend.version import __version__
 from backend.diarization import check_diarization_access, explain_diarization_error
 
 router = APIRouter(prefix="/system", tags=["system"])
+INSTANCE_ID = uuid.uuid4().hex
 
 # --- Single-instance support ---
 # When a second process detects the app is already running,
@@ -43,7 +45,7 @@ async def check_show_pending():
 
 @router.get("/version")
 async def get_version():
-    return {"version": __version__}
+    return {"version": __version__, "application": "AiTranscriber", "instance_id": INSTANCE_ID}
 
 @router.get("/cuda")
 async def check_cuda():

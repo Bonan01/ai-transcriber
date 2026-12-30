@@ -11,6 +11,7 @@ _test_data = tempfile.TemporaryDirectory(prefix="aitranscriber-tests-")
 os.environ["LOCALAPPDATA"] = _test_data.name
 
 from fastapi.testclient import TestClient
+import numpy as np
 
 from backend.main import app
 from backend.routers import models, transcription
@@ -187,7 +188,9 @@ class DiarizationErrorTests(unittest.TestCase):
         task = {"model_size": "medium", "device": "cpu", "compute_type": "int8", "language": "en", "temperature": 0,
                 "temp_file_path": "mock.wav", "diarization_enabled": True, "hf_token": "hf_fakeSecret"}
         progress, result = queue.Queue(), queue.Queue()
-        with patch("faster_whisper.WhisperModel") as whisper, patch("pyannote.audio.Pipeline.from_pretrained", side_effect=RuntimeError("401 invalid token hf_fakeSecret")):
+        with patch("faster_whisper.WhisperModel") as whisper, \
+             patch("backend.routers.transcription.decode_track", return_value=np.zeros(16000, dtype=np.float32)), \
+             patch("pyannote.audio.Pipeline.from_pretrained", side_effect=RuntimeError("401 invalid token hf_fakeSecret")):
             whisper.return_value.transcribe.return_value = (iter([segment]), info)
             transcription.transcribe_worker(task, progress, result)
         outcome = result.get_nowait()

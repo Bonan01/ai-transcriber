@@ -5,6 +5,7 @@ import json
 from backend.audio_tracks import SAMPLE_RATE, decode_track
 from backend.turns import speaker_turns, timed_units
 from backend.review import MAX_SECOND_PASSES, attach_reviews, compare_track
+from backend.progress import stage_progress
 
 
 def validate_track_speakers(raw: str, tracks: list[dict]) -> list[dict]:
@@ -41,13 +42,14 @@ def transcribe_tracks(model, task: dict, progress_queue, decode_kwargs: dict) ->
     for ordinal, selection in enumerate(selections):
         index, speaker = selection["index"], selection["speaker"]
         prefix = f"Track {index + 1} · {speaker} ({ordinal + 1}/{len(selections)})"
-        progress_queue.put({"type": "status", "status": "transcribing", "message": f"Reading {prefix}",
-                            "progress": ordinal / len(selections) * 100})
+        stage_progress(progress_queue, "transcribing", "Reading audio track", f"Reading {prefix}")
         audio = None
         try:
             audio = decode_track(task["temp_file_path"], index)
             track_duration = len(audio) / SAMPLE_RATE
             duration = max(duration, track_duration)
+            stage_progress(progress_queue, "transcribing", "Transcribing tracks", f"Transcribing {prefix}",
+                           ordinal / len(selections) * 100)
             progress_queue.put({"type": "info", "message": f"Transcribing {prefix}", "duration": duration})
             if len(audio) == 0:
                 warnings.append(f"Track {index + 1} ({speaker}) is empty.")
@@ -79,6 +81,7 @@ def transcribe_tracks(model, task: dict, progress_queue, decode_kwargs: dict) ->
                 for record in speaker_turns(aligned):
                     progress_queue.put({"type": "progress", "segment": record["text"], "start": record["start"],
                                         "end": record["end"], "speaker": speaker, "track": index, "duration": duration,
+                                        "progress_stage": "Transcribing tracks",
                                         "progress": (ordinal + min(1, segment.end / max(track_duration, 0.001))) / len(selections) * 100})
             if approximate_timing:
                 warnings.append(f"Word timing was unavailable for parts of Track {index + 1} ({speaker}); some timestamps are approximate.")

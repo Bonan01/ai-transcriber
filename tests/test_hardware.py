@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+import numpy as np
 
 _state = tempfile.TemporaryDirectory(prefix="hardware-regression-")
 os.environ["LOCALAPPDATA"] = _state.name
@@ -49,6 +50,7 @@ class HardwareTests(unittest.TestCase):
                     temp_file_path="unused.wav", review_enabled=False)
         progress, result = queue.Queue(), queue.Queue()
         with patch("ctranslate2.get_supported_compute_types", return_value={"float16", "int8"}), \
+             patch.object(tx, "decode_track", return_value=np.zeros(16000, dtype=np.float32)), \
              patch("faster_whisper.WhisperModel", factory):
             tx.transcribe_worker(task, progress, result)
         return result.get_nowait(), [event.get("message", "") for event in list(progress.queue)]

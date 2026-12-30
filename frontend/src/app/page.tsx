@@ -13,6 +13,7 @@ import { SettingsPanel } from "@/components/SettingsPanel";
 import { Icon } from "@/components/icons";
 import { LibraryPanel } from "@/components/LibraryPanel";
 import { AudioTrackPanel } from "@/components/AudioTrackPanel";
+import { HistoryStatus } from "@/components/HistoryStatus";
 import type { LocalMedia } from "@/lib/mediaFiles";
 import { api } from "@/lib/api";
 
@@ -51,7 +52,7 @@ const subscribeHydration = () => () => {};
 export default function Home() {
   const hydrated = useSyncExternalStore(subscribeHydration, () => true, () => false);
   // Browser settings/session IDs must not disagree with the static HTML during hydration.
-  return hydrated ? <TranscriberApp /> : <div className="h-screen w-full bg-[var(--bg)]" aria-label="Loading AI Transcriber" />;
+  return hydrated ? <ErrorBoundary><TranscriberApp /></ErrorBoundary> : <div className="h-screen w-full bg-[var(--bg)]" aria-label="Loading AI Transcriber" />;
 }
 
 function TranscriberApp() {
@@ -125,11 +126,11 @@ function TranscriberApp() {
   // ─── Global keyboard shortcuts ────────────────────────────────────────
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      const isInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const isInput = !!target?.closest('input, textarea, select, button, a, [contenteditable="true"], [role="dialog"]');
 
       // Enter → Start All (when not in an input field)
-      if (e.key === "Enter" && !isInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key === "Enter" && !e.defaultPrevented && !e.repeat && !isInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (!queue.isProcessingAny && queue.hasIdleFiles && !showSettings && !showLibrary) {
           e.preventDefault();
           handleTranscribeAll();
@@ -227,6 +228,8 @@ function TranscriberApp() {
           </div>
         </header>
 
+        <HistoryStatus {...queue.historyPersistence} />
+
         {/* Main body */}
         <div className="app-body flex-1 min-h-0 relative z-10">
           <button className="queue-scrim" aria-label="Close queue" onClick={() => setQueueOpen(false)} tabIndex={queueOpen ? 0 : -1}/>
@@ -243,6 +246,7 @@ function TranscriberApp() {
             onRetranscribe={handleRetranscribe}
             onClear={queue.clearQueue}
             queuePaused={queue.isQueuePaused}
+            pausePending={queue.isPausePending}
             setQueuePaused={queue.togglePause}
             onStartAll={handleTranscribeAll}
               isProcessingAny={queue.isProcessingAny}
@@ -260,7 +264,7 @@ function TranscriberApp() {
             />}
             <div className="flex-1 min-h-0">
             <TranscriptView
-              key={`${queue.selectedFile?.localId ?? 'no-file'}-${queue.selectedFile?.mediaId ?? 'local'}`}
+              key={`${queue.selectedFile?.localId ?? 'no-file'}-${queue.selectedFile?.mediaId ?? 'local'}-${queue.selectedFile?.draftVersion ?? 0}`}
               file={queue.selectedFile}
               onSaveEdits={queue.saveTranscriptEdits}
               onChooseReview={queue.chooseReview}

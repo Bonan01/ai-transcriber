@@ -8,6 +8,8 @@ import { mediaFileSize, filesFromSelections, LocalMedia } from "@/lib/mediaFiles
 import { preparationLabel, formatBytes } from "@/lib/audioPreparation";
 import { AudioCopiesPanel } from "./AudioCopiesPanel";
 import { useMediaPicker } from "@/hooks/useMediaPicker";
+import { stageLabel, stagePercent } from "@/lib/progress";
+import { StageProgressBar } from "./StageProgressBar";
 
 interface FileCardProps {
   file: QueuedFile;
@@ -38,15 +40,8 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
     : statusMap[file.status] || statusMap.queued;
   const isWorking = isActiveStatus(file.status) || !!file.inspecting;
 
-  // Compute real progress % from segment timestamps vs duration
-  const progressPct: number | null = (() => {
-    if (file.inspecting) return file.preparation?.progress == null ? null : Math.min(99, Math.floor(file.preparation.progress));
-    if (isWorking && file.progress !== undefined) return Math.min(99, Math.round(file.progress));
-    if (!isWorking || !file.duration || file.duration <= 0) return null;
-    if (file.segments.length === 0) return null;
-    const lastEnd = file.segments[file.segments.length - 1].end;
-    return Math.min(99, Math.round((lastEnd / file.duration) * 100));
-  })();
+  const progressPct = stagePercent(file);
+  const label = isWorking && !file.inspecting ? stageLabel(file) : s.label;
 
   // Format file size
   const size = file.audioSize ?? file.sourceSize ?? mediaFileSize(file.file);
@@ -82,9 +77,9 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
             {durationStr && <><span className="opacity-50">·</span><span>{durationStr}</span></>}
             {!!file.audioTracks?.length && <span>{file.audioTracks.length} track{file.audioTracks.length === 1 ? '' : 's'}</span>}
             <span className="opacity-50">·</span>
-            <span style={{color: s.color, display:'inline-flex', alignItems:'center', gap:4}}>
+            <span title={isWorking ? 'Progress of the current stage' : undefined} style={{color: s.color, display:'inline-flex', alignItems:'center', gap:4}}>
               {isWorking && <span className="w-1 h-1 rounded-full live-dot" style={{background:'var(--accent)'}}/>}
-              {s.label}
+              {label}
               {progressPct !== null && <span className="opacity-80">({progressPct}%)</span>}
             </span>
           </div>
@@ -137,20 +132,7 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
         {typeof window !== "undefined" && window.pywebview?.api.open_audio_folder && <button className="underline" onClick={e => { e.stopPropagation(); void window.pywebview?.api.open_audio_folder?.(file.cacheId); }}>Open audio folder</button>}
       </div>}
       {isWorking && (
-        <div className="mt-2 h-[3px] rounded-full overflow-hidden" style={{background:'var(--bg-3)'}}>
-          {progressPct !== null ? (
-            // Real progress bar
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{width: `${progressPct}%`, background:'var(--accent)'}}
-            />
-          ) : (
-            // Indeterminate shimmer
-            <div className="h-full rounded-full relative stripes" style={{width: '100%', background:'var(--accent)'}}>
-              <div className="absolute inset-0 shimmer"></div>
-            </div>
-          )}
-        </div>
+        <StageProgressBar label={label} percent={progressPct} className="mt-2" />
       )}
       {(file.status === 'error' || !!file.inspectionError) && (
         <div className="mt-2 text-[11.5px] mono px-2 py-1 rounded" style={{background:'color-mix(in oklch, var(--danger) 10%, transparent)', color:'var(--danger)'}}>
@@ -159,7 +141,7 @@ function FileCard({ file, active, onSelect, onRemove, onRetranscribe }: FileCard
       )}
       {picker.opening && <div className="mt-2 text-xs" role="status">Opening source and reading tracks...</div>}
       {picker.error && <div className="mt-2 text-xs" role="alert" style={{color:'var(--danger)'}}>{picker.error}</div>}
-      {isWorking && (file.trackSpeakers?.length ?? 0) > 0 && <div className="mt-2 text-[11px] truncate" style={{color:'var(--text-mut)'}}>{file.message}</div>}
+      {isWorking && file.message && <div className="mt-2 text-[11px]" style={{color:'var(--text-mut)'}}>{file.message}</div>}
     </li>
   );
 }
@@ -173,6 +155,7 @@ interface QueuePanelProps {
   onRetranscribe: (id: string, replacementFile?: File) => void;
   onClear: () => void;
   queuePaused: boolean;
+  pausePending?: boolean;
   setQueuePaused: () => void;
   onStartAll: () => void;
   isProcessingAny: boolean;
@@ -188,6 +171,7 @@ export function QueuePanel({
   onRetranscribe,
   onClear,
   queuePaused,
+  pausePending = false,
   setQueuePaused,
   onStartAll,
   isProcessingAny
@@ -282,8 +266,9 @@ export function QueuePanel({
         </div>
         <div className="flex items-center gap-1">
           <button
-            disabled={!files.length}
+            disabled={!files.length || pausePending}
             onClick={setQueuePaused}
+            aria-label={pausePending ? 'Updating queue' : queuePaused ? 'Resume queue' : 'Pause queue'}
             data-tip={queuePaused ? 'Resume queue' : 'Pause queue'}
             className="w-7 h-7 rounded-md flex items-center justify-center transition disabled:opacity-30 hover:bg-[var(--bg-3)]"
             style={{color:'var(--text-dim)'}}

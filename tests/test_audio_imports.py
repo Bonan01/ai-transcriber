@@ -14,7 +14,8 @@ os.environ["LOCALAPPDATA"] = _test_state.name
 import av
 import numpy as np
 
-from backend.audio_imports import AudioStore, ImportCancelled
+from backend import audio_imports
+from backend.audio_imports import AudioStore, ImportCancelled, cache_key, fingerprint, storage_directory
 from backend.audio_tracks import decode_track, probe_audio
 
 
@@ -47,6 +48,90 @@ def video_recording(path, starts=(0, 0.5), codec="aac"):
 
 
 class AudioImportTests(unittest.TestCase):
+    def test_writable_portable_storage_is_kept_and_protected_install_falls_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            install, state = root / "installed", root / "local-state"
+            with patch.object(audio_imports, "APP_BASE_DIR", str(install)), \
+                 patch.object(audio_imports, "LOCAL_STATE_DIR", str(state)), \
+                 patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("AITRANSCRIBER_AUDIO_DIR", None)
+                with patch.object(audio_imports, "_is_writable_dir", return_value=True) as writable:
+                    self.assertEqual(storage_directory(), install / "audio-only")
+                    writable.assert_called_once_with(str(install / "audio-only"))
+                with patch.object(audio_imports, "_is_writable_dir", side_effect=[False, True]) as writable:
+                    self.assertEqual(storage_directory(), state / "audio-only")
+                    self.assertEqual([call.args[0] for call in writable.call_args_list],
+                                     [str(install / "audio-only"), str(state / "audio-only")])
+
+    def test_metadata_write_failure_does_not_publish_audio_and_retry_succeeds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "video.mp4"
+            video_recording(source)
+            store = AudioStore(root / "audio")
+            with patch.object(Path, "write_text", side_effect=OSError("Metadata disk full")):
+                with self.assertRaisesRegex(OSError, "Metadata disk full"):
+                    store.prepare(source, threading.Event(), lambda _: None)
+            self.assertEqual(list(store.root.glob("*.m4a")), [])
+            self.assertEqual(list(store.root.glob("*.partial")), [])
+            self.assertEqual(list(store.records.glob("*.tmp")), [])
+            result = store.prepare(source, threading.Event(), lambda _: None)
+            self.assertEqual(store.load(result["cache_id"])["audio_path"], result["audio_path"])
+
+    def test_audio_publish_failure_rolls_back_only_its_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "video.mp4"
+            video_recording(source)
+            store = AudioStore(root / "audio")
+            operation = "pathlib.Path.rename" if os.name == "nt" else "backend.audio_imports.os.link"
+            with patch(operation, side_effect=PermissionError("Destination denied")):
+                with self.assertRaisesRegex(PermissionError, "Destination denied"):
+                    store.prepare(source, threading.Event(), lambda _: None)
+            self.assertEqual(store.list_copies(), [])
+            self.assertEqual(list(store.records.glob("*.json")), [])
+            self.assertEqual(list(store.root.glob("*.m4a")), [])
+            result = store.prepare(source, threading.Event(), lambda _: None)
+            self.assertTrue(Path(result["audio_path"]).is_file())
+            record_path = store._record_path(result["cache_id"])
+            original_record = record_path.read_text(encoding="utf-8")
+            store._rollback_record(record_path, "a different attempt")
+            self.assertEqual(record_path.read_text(encoding="utf-8"), original_record)
+
+    def test_existing_untracked_copy_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "video.mp4"
+            video_recording(source)
+            store = AudioStore(root / "audio")
+            store.root.mkdir()
+            key = cache_key(fingerprint(source))
+            existing = store.root / f"video-audio-{key[:12]}.m4a"
+            existing.write_bytes(b"User-modified file must survive")
+            with self.assertRaisesRegex(ValueError, "kept unchanged"):
+                store.prepare(source, threading.Event(), lambda _: None)
+            self.assertEqual(existing.read_bytes(), b"User-modified file must survive")
+
+    def test_copy_created_during_extraction_is_kept_and_failed_manifest_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "video.mp4"
+            video_recording(source)
+            store = AudioStore(root / "audio")
+            key = cache_key(fingerprint(source))
+            target = store.root / f"video-audio-{key[:12]}.m4a"
+            extract = store._extract
+            def racing_extract(*args):
+                extract(*args)
+                target.write_bytes(b"Created independently during extraction")
+            with patch.object(store, "_extract", side_effect=racing_extract):
+                with self.assertRaises(FileExistsError):
+                    store.prepare(source, threading.Event(), lambda _: None)
+            self.assertEqual(target.read_bytes(), b"Created independently during extraction")
+            self.assertFalse(store._record_path(key).exists())
+            self.assertEqual(list(store.root.glob("*.partial")), [])
+
     def test_two_tracks_and_leading_silence_survive_mp4_and_mkv(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

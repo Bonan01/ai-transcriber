@@ -88,6 +88,11 @@ export interface MediaPreparation extends Partial<PreparedMedia> {
 }
 
 export interface QueuedFile {
+  /** Remount the editor only when a previously inaccessible draft is recovered. */
+  draftVersion?: number;
+  /** Last explicit user edit, used to protect edits while history is loading. */
+  updatedAt?: number;
+  previousResult?: TranscriptResultBackup;
   reviews?: RecognitionReview[];
   reviewEnabled?: boolean;
   localId: string;
@@ -108,7 +113,8 @@ export interface QueuedFile {
   trackSpeakers?: TrackSpeaker[];
   inspecting?: boolean;
   inspectionError?: string;
-  progress?: number;
+  progress?: number | null;
+  progressStage?: string | null;
   /** Audio duration in seconds (set from backend info event) */
   duration?: number;
   /** Detected language code (e.g. "en", "ru") */
@@ -126,6 +132,7 @@ export interface ModelInfo {
   size_mb: number;
   download_progress?: number | null;
   download_status?: string | null;
+  download_error?: string | null;
 }
 
 export interface CudaInfo {
@@ -149,7 +156,8 @@ export interface ProgressData {
   detected_language?: string;
   speaker?: string;
   track?: number;
-  progress?: number;
+  progress?: number | null;
+  progress_stage?: string | null;
   media_id?: string;
   audio_tracks?: AudioTrack[];
   track_speakers?: TrackSpeaker[];
@@ -167,6 +175,8 @@ export interface ProgressData {
 }
 
 export interface HistoryRecord {
+  updatedAt?: number;
+  previousResult?: TranscriptResultBackup;
   cacheId?: string;
   audioSize?: number;
   sourceSize?: number;
@@ -187,6 +197,9 @@ export interface HistoryRecord {
   processingStartedAt?: number;
   processingEndedAt?: number;
 }
+
+export type TranscriptResultBackup = Pick<QueuedFile, "resultText" | "segments" | "reviews" | "reviewEnabled"
+  | "trackSpeakers" | "warning" | "duration" | "detectedLanguage" | "processingStartedAt" | "processingEndedAt" | "updatedAt">;
 
 export type AccentColor = "blue" | "emerald" | "purple" | "rose" | "amber" | "cyan";
 export type ThemeMode = "dark" | "light" | "system";
